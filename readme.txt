@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.77
+Stable tag: 0.21.78
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -98,6 +98,11 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 
 == Changelog ==
 
+= 0.21.78 =
+* Preserve every selected critical page when the onboarding wizard saves Step 2, including during a setup rerun.
+* Reuse completed form discovery on the final onboarding screen instead of discarding its checked-URL count and starting a duplicate scan.
+* Show accurate completed or in-progress form-discovery status and disable the refresh action while discovery is running.
+
 = 0.21.77 =
 * Sanitize synthetic and authorized Contact Form 7 inputs by field type, preserving textarea and checkbox values.
 * Isolate Gravity Forms validation from unrelated request data and restore request state and pre-existing filters after processing or exceptions.
@@ -109,6 +114,9 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 * Earlier release notes are retained in changelog.txt.
 
 == Upgrade Notice ==
+
+= 0.21.78 =
+Fixes critical-page selection and clarifies form-discovery progress during onboarding. Existing monitoring settings are preserved.
 
 = 0.21.77 =
 Security and compatibility improvements for form checks, request validation, admin output and reports. Local scores are no longer capped by cloud connection status. Existing monitoring settings are preserved.

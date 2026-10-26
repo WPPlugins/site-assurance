@@ -3,6 +3,20 @@ SiteAssure development release history
 Earlier development build notes are retained here for reference.
 See readme.txt for the current release summary.
 
+= 0.21.78 =
+* Preserve every selected critical page when the onboarding wizard saves Step 2, including during a setup rerun.
+* Reuse completed form discovery on the final onboarding screen instead of discarding its checked-URL count and starting a duplicate scan.
+* Show accurate completed or in-progress form-discovery status and disable the refresh action while discovery is running.
+
+= 0.21.77 =
+* Sanitize synthetic and authorized Contact Form 7 inputs by field type, preserving textarea and checkbox values.
+* Isolate Gravity Forms validation from unrelated request data and restore request state and pre-existing filters after processing or exceptions.
+* Validate checkout-profile structures, scalar request values, page rows, monitor URLs and proxy headers.
+* Escape all admin SVG output through a restricted SVG allowlist.
+* Resolve protected admin and AJAX paths through WordPress URL functions.
+* Load self-contained report styles through WordPress's style registration and enqueue functions.
+* Remove the cloud-connection cap from local scores in the dashboard, reports and notifications.
+
 = 0.21.76 =
 * Clarify the weekly activity metric as Website change events in HTML and plain-text emails.
 

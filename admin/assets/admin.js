@@ -583,10 +583,20 @@
 
     const button = panel.querySelector('[data-refresh-form-locations]');
     const fullButton = panel.querySelector('[data-full-form-location-scan]');
+    const heading = panel.querySelector('[data-form-location-heading]');
     const message = panel.querySelector('[data-form-location-message]');
     const error = panel.querySelector('[data-form-location-error]');
     const progress = panel.querySelector('[data-form-location-progress]');
     let active = false;
+
+    const setDiscoveryControlsDisabled = (disabled) => {
+        if (button) button.disabled = disabled;
+        if (fullButton) fullButton.disabled = disabled;
+        panel.setAttribute('aria-busy', disabled ? 'true' : 'false');
+    };
+
+    const shouldStart = panel.dataset.status === 'running' || panel.dataset.autoStart === '1';
+    setDiscoveryControlsDisabled(shouldStart);
 
     const request = async (action, extra = {}) => {
         const body = new URLSearchParams({
@@ -656,8 +666,7 @@
     const run = async (force = false, mode = 'smart') => {
         if (active) return;
         active = true;
-        if (button) button.disabled = true;
-        if (fullButton) fullButton.disabled = true;
+        setDiscoveryControlsDisabled(true);
         if (message) message.textContent = labels.starting || 'Preparing frontend form discovery…';
 
         try {
@@ -678,7 +687,8 @@
             } while (state.status !== 'complete');
 
             await refreshInventory();
-            if (message) message.textContent = labels.complete || 'Discovery complete. Forms and their known locations are updated below.';
+            if (heading && panel.dataset.completeHeading) heading.textContent = panel.dataset.completeHeading;
+            if (message) message.textContent = panel.dataset.completeMessage || labels.complete || 'Discovery complete. Forms and their known locations are updated below.';
         } catch (requestError) {
             if (error) {
                 error.hidden = false;
@@ -687,8 +697,7 @@
             if (message) message.textContent = labels.error || 'Form-location discovery could not continue.';
         } finally {
             active = false;
-            if (button) button.disabled = false;
-            if (fullButton) fullButton.disabled = false;
+            setDiscoveryControlsDisabled(false);
         }
     };
 
@@ -698,7 +707,7 @@
         if (confirmed) run(true, 'full');
     });
 
-    if (panel.dataset.status === 'running' || panel.dataset.autoStart === '1') {
+    if (shouldStart) {
         window.setTimeout(() => run(false, panel.dataset.mode || 'smart'), 250);
     }
 })();

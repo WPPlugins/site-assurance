@@ -55,6 +55,7 @@ class SiteAssure_Utils {
 				continue;
 			}
 			$clean[] = array(
+				'enabled' => isset( $page['enabled'] ) && is_scalar( $page['enabled'] ) && '1' === (string) $page['enabled'] ? 1 : 0,
 				'label'   => isset( $page['label'] ) && is_scalar( $page['label'] ) ? sanitize_text_field( (string) $page['label'] ) : '',
 				'url'     => isset( $page['url'] ) && is_scalar( $page['url'] ) ? self::sanitize_monitor_url( (string) $page['url'] ) : '',
 				'post_id' => isset( $page['post_id'] ) && is_scalar( $page['post_id'] ) && ctype_digit( (string) $page['post_id'] ) ? absint( $page['post_id'] ) : 0,

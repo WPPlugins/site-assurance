@@ -858,9 +858,11 @@ class SiteAssure_Admin {
 		);
 		$discover_forms = ! empty( $tracked_forms );
 		if ( $discover_forms ) {
-			// Onboarding selections should be checked against fresh rendered HTML.
-			$this->form_auditor->clear_frontend_form_placement_cache( 0, true );
-			if ( ! wp_next_scheduled( 'siteassure_discover_form_placements_batch' ) ) {
+			// Reuse or continue the discovery shown on the Forms step. Clearing a
+			// completed run here retained its placement map but lost the checked-URL
+			// total, which made the completion screen report 0 URLs and look stuck.
+			$discovery = $this->form_auditor->get_form_location_discovery_status();
+			if ( 'idle' === $discovery['status'] && ! wp_next_scheduled( 'siteassure_discover_form_placements_batch' ) ) {
 				wp_schedule_single_event( time() + 10, 'siteassure_discover_form_placements_batch' );
 			}
 		}
@@ -1350,18 +1352,20 @@ class SiteAssure_Admin {
 					<?php endif; ?>
 					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="siteassure-onboarding-skip"><input type="hidden" name="action" value="siteassure_onboarding_save"><input type="hidden" name="onboarding_step" value="cloud"><input type="hidden" name="cloud_intent" value="skip"><?php wp_nonce_field( 'siteassure_onboarding_save' ); ?><a class="siteassure-text-button" href="<?php echo esc_url( add_query_arg( array( 'page' => 'site-assurance-onboarding', 'step' => SiteAssure_Utils::is_woocommerce_active() ? 'woocommerce' : 'forms' ), admin_url( 'admin.php' ) ) ); ?>"><?php esc_html_e( 'Back', 'site-assurance' ); ?></a><button class="siteassure-button siteassure-button--primary" type="submit"><?php echo $connected ? esc_html__( 'Continue to alerts', 'site-assurance' ) : esc_html__( 'Skip cloud and continue', 'site-assurance' ); ?></button></form>
 				</section>
-			<?php elseif ( 'complete' === $step ) : $discover_forms = ! empty( $_GET['discover_forms'] ) /* phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display-only discovery status; no state changes. */; $location_discovery = $discover_forms ? $this->form_auditor->get_form_location_discovery_status() : array(); $discovery_status = $discover_forms ? sanitize_key( $location_discovery['status'] ) : 'skipped'; ?>
+			<?php elseif ( 'complete' === $step ) : $discover_forms = ! empty( $_GET['discover_forms'] ) /* phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display-only discovery status; no state changes. */; $location_discovery = $discover_forms ? $this->form_auditor->get_form_location_discovery_status() : array(); $discovery_status = $discover_forms ? sanitize_key( $location_discovery['status'] ) : 'skipped'; $discovery_pending = $discover_forms && ( in_array( $discovery_status, array( 'idle', 'running' ), true ) || ! get_option( 'siteassure_form_frontend_initial_discovery_v1', 0 ) ); ?>
 				<section class="siteassure-onboarding__panel siteassure-card siteassure-onboarding__complete">
 					<div class="siteassure-onboarding__hero-icon"><?php echo wp_kses( $this->icon( 'check', 34 ), SiteAssure_Utils::icon_allowed_html() ); ?></div>
 					<span class="siteassure-eyebrow"><?php esc_html_e( 'Setup complete', 'site-assurance' ); ?></span>
 					<h1><?php esc_html_e( 'SiteAssure is preparing your first baseline', 'site-assurance' ); ?></h1>
-					<p><?php echo esc_html( $discover_forms ? __( 'A smart frontend scan is locating supported forms on published pages. You can go to the dashboard now; discovery will continue in the background if you leave this screen.', 'site-assurance' ) : __( 'Your monitoring selections are saved. SiteAssure is establishing the first page, plugin, mail, and commerce baseline in the background.', 'site-assurance' ) ); ?></p>
+					<p><?php echo esc_html( $discover_forms ? ( $discovery_pending ? __( 'A smart frontend scan is locating supported forms on published pages. You can go to the dashboard now; discovery will continue in the background if you leave this screen.', 'site-assurance' ) : __( 'Your form discovery is complete. SiteAssure is establishing the remaining page, plugin, mail, and commerce baseline in the background.', 'site-assurance' ) ) : __( 'Your monitoring selections are saved. SiteAssure is establishing the first page, plugin, mail, and commerce baseline in the background.', 'site-assurance' ) ); ?></p>
 					<?php if ( $discover_forms ) : ?><div class="siteassure-form-location-discovery siteassure-form-location-discovery--onboarding"
 						data-siteassure-form-location-discovery
 						data-status="<?php echo esc_attr( $discovery_status ); ?>"
 						data-mode="smart"
-						data-auto-start="<?php echo esc_attr( in_array( $discovery_status, array( 'idle', 'running' ), true ) ? '1' : '0' ); ?>">
-						<div class="siteassure-form-location-discovery__content"><div class="siteassure-form-icon"><?php echo wp_kses( $this->icon( 'form', 20 ), SiteAssure_Utils::icon_allowed_html() ); ?></div><div><h2><?php esc_html_e( 'Finding forms in rendered pages', 'site-assurance' ); ?></h2><p data-form-location-message><?php echo esc_html( 'complete' === $discovery_status ? sprintf( /* translators: %1$d: checked URL count, %2$d: placement count. */ __( 'Smart discovery checked %1$d URLs and found %2$d placements.', 'site-assurance' ), absint( $location_discovery['total'] ), absint( $location_discovery['found'] ) ) : sprintf( /* translators: %1$d: processed URL count, %2$d: total URL count. */ __( 'Checking frontend URLs: %1$d of %2$d.', 'site-assurance' ), absint( $location_discovery['processed'] ), absint( $location_discovery['total'] ) ) ); ?></p></div></div>
+						data-auto-start="<?php echo esc_attr( $discovery_pending ? '1' : '0' ); ?>"
+						data-complete-heading="<?php esc_attr_e( 'Form discovery complete', 'site-assurance' ); ?>"
+						data-complete-message="<?php esc_attr_e( 'Smart discovery is complete. Your form locations have been saved.', 'site-assurance' ); ?>">
+						<div class="siteassure-form-location-discovery__content"><div class="siteassure-form-icon"><?php echo wp_kses( $this->icon( 'form', 20 ), SiteAssure_Utils::icon_allowed_html() ); ?></div><div><h2 data-form-location-heading><?php echo esc_html( $discovery_pending ? __( 'Finding forms in rendered pages', 'site-assurance' ) : __( 'Form discovery complete', 'site-assurance' ) ); ?></h2><p data-form-location-message><?php echo esc_html( 'complete' === $discovery_status ? ( absint( $location_discovery['total'] ) ? sprintf( /* translators: %1$d: checked URL count, %2$d: placement count. */ __( 'Smart discovery checked %1$d URLs and found %2$d placements.', 'site-assurance' ), absint( $location_discovery['total'] ), absint( $location_discovery['found'] ) ) : sprintf( /* translators: %d: placement count from an earlier completed discovery. */ __( 'The latest available discovery found %d form placements.', 'site-assurance' ), absint( $location_discovery['found'] ) ) ) : sprintf( /* translators: %1$d: processed URL count, %2$d: total URL count. */ __( 'Checking frontend URLs: %1$d of %2$d.', 'site-assurance' ), absint( $location_discovery['processed'] ), absint( $location_discovery['total'] ) ) ); ?></p></div></div>
 						<div class="siteassure-form-location-discovery__progress" aria-hidden="true"><span style="width: <?php echo esc_attr( absint( $location_discovery['percent'] ) ); ?>%" data-form-location-progress></span></div>
 						<small data-form-location-error hidden></small>
 					</div><?php endif; ?>
@@ -4423,13 +4427,15 @@ class SiteAssure_Admin {
 	/** Begin page discovery before onboarding monitoring choices are saved. */
 	private function onboarding_form_discovery_panel() {
 		$discovery = $this->form_auditor->get_form_location_discovery_status();
+		$auto_start = ! get_option( 'siteassure_form_frontend_initial_discovery_v1', 0 );
+		$discovery_active = 'running' === $discovery['status'] || $auto_start;
 		?>
 		<div class="siteassure-form-location-discovery siteassure-form-location-discovery--onboarding"
 			data-siteassure-form-location-discovery data-status="<?php echo esc_attr( $discovery['status'] ); ?>" data-mode="smart"
-			data-auto-start="<?php echo get_option( 'siteassure_form_frontend_initial_discovery_v1', 0 ) ? '0' : '1'; ?>">
+			data-auto-start="<?php echo esc_attr( $auto_start ? '1' : '0' ); ?>" aria-busy="<?php echo esc_attr( $discovery_active ? 'true' : 'false' ); ?>">
 			<div class="siteassure-form-location-discovery__content"><div><h2><?php esc_html_e( 'Discover forms on published pages', 'site-assurance' ); ?></h2><p data-form-location-message><?php esc_html_e( 'Published pages are checked independently of your monitoring selections.', 'site-assurance' ); ?></p></div></div>
 			<div class="siteassure-form-location-discovery__progress" aria-hidden="true"><span style="width: <?php echo esc_attr( absint( $discovery['percent'] ) ); ?>%" data-form-location-progress></span></div><small data-form-location-error hidden></small>
-			<button type="button" class="siteassure-text-button" data-refresh-form-locations><?php esc_html_e( 'Refresh form locations', 'site-assurance' ); ?></button>
+			<button type="button" class="siteassure-text-button" data-refresh-form-locations <?php disabled( $discovery_active ); ?>><?php esc_html_e( 'Refresh form locations', 'site-assurance' ); ?></button>
 		</div>
 		<?php
 	}

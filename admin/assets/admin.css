@@ -1101,6 +1101,11 @@ body[class*="site-assurance"] #wpfooter {
     text-decoration: none;
 }
 
+.siteassure-text-button:disabled {
+    cursor: not-allowed;
+    opacity: .55;
+}
+
 .siteassure-choice-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
