@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.78
+Stable tag: 0.21.80
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -98,6 +98,21 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 
 == Changelog ==
 
+= 0.21.80 =
+* Report protected plugins that were removed from WordPress so their monitoring can be intentionally stopped from the connected cloud app.
+* Allow the signed stop-monitoring command to remove an inactive or no-longer-installed plugin from protected functionality and reconcile its incident with a fresh scan.
+* Preserve a missing protected component in the saved baseline until an administrator explicitly retires it.
+* Add a local **Stop monitoring** action to protected-component incidents, with the same inactive-or-missing safety rule as the cloud action.
+
+= 0.21.79 =
+* Synchronize privacy-safe controlled cloud submission, notification handoff, and verification-email outcomes into each tracked form's health display without replacing local provider evidence.
+* Exclude Elementor Header & Footer resources and live URLs that redirect elsewhere from onboarding critical-page choices.
+* Replace the first-scan dashboard animation automatically when the completed assurance score becomes available.
+* Synchronize saved critical-page and form selections with an active cloud connection immediately, while retaining scheduled retries.
+* Simplify the form-monitoring controls and cloud test-page fields.
+* Reorganize Form Discovery into a clearer header, live status panel, URL and placement metrics, and separate action footer.
+* Strengthen Divi controlled-form email routing, use natural field-specific test values and a site-domain visitor address, and report privacy-safe final mail-recipient and sender-domain diagnostics.
+
 = 0.21.78 =
 * Preserve every selected critical page when the onboarding wizard saves Step 2, including during a setup rerun.
 * Reuse completed form discovery on the final onboarding screen instead of discarding its checked-URL count and starting a duplicate scan.
@@ -114,6 +129,12 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 * Earlier release notes are retained in changelog.txt.
 
 == Upgrade Notice ==
+
+= 0.21.80 =
+Allows intentionally removed protected plugins to be retired from monitoring and closes their related incident after synchronization.
+
+= 0.21.79 =
+Improves critical-page selection, first-scan completion, cloud result synchronization, and form-monitoring controls. Existing monitoring settings are preserved.
 
 = 0.21.78 =
 Fixes critical-page selection and clarifies form-discovery progress during onboarding. Existing monitoring settings are preserved.

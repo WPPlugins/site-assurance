@@ -236,6 +236,7 @@ class SiteAssure_Form_Auditor {
 		add_filter( 'wpforms_process_is_block_submission_by_spam_filtering_enabled', array( $this, 'allow_authorized_wpforms_spam_test' ), PHP_INT_MAX, 1 );
 		add_filter( 'wpcf7_mail_components', array( $this, 'reroute_authorized_cf7_mail_components' ), PHP_INT_MAX, 3 );
 		add_filter( 'wpcf7_additional_mail', array( $this, 'suppress_authorized_cf7_additional_mail' ), PHP_INT_MAX, 2 );
+		add_filter( 'et_contact_page_email_to', array( $this, 'reroute_authorized_divi_recipient' ), PHP_INT_MAX, 1 );
 		add_filter( 'wp_mail', array( $this, 'reroute_authorized_cloud_test_mail' ), PHP_INT_MAX, 1 );
 		add_filter( 'pre_wp_mail', array( $this, 'simulate_authorized_cloud_test_mail_failure' ), PHP_INT_MAX, 2 );
 		add_filter( 'wp_handle_upload', array( $this, 'record_authorized_cloud_upload_path' ), PHP_INT_MAX, 2 );
@@ -490,6 +491,21 @@ class SiteAssure_Form_Auditor {
 			'mail_successes'     => 0,
 			'mail_failures'      => 0,
 			'last_mail_error'    => '',
+			'mail_reroute_attempted' => false,
+			'divi_provider_recipient_rerouted' => false,
+			'recipient_rerouted' => false,
+			'mail_diagnostic_observations' => 0,
+			'mail_recipient_mismatch_count' => 0,
+			'final_recipient_domain' => '',
+			'final_sender_domain' => '',
+			'final_envelope_sender_domain' => '',
+			'final_reply_to_domain' => '',
+			'final_recipient_count' => 0,
+			'final_cc_count' => 0,
+			'final_bcc_count' => 0,
+			'mail_transport' => '',
+			'message_id_present' => false,
+			'message_id_domain' => '',
 			'entry_id'           => 0,
 			'entry_created'      => false,
 			'entry_cleanup'      => 'not_applicable',
@@ -670,6 +686,21 @@ class SiteAssure_Form_Auditor {
 				'provider_result_observed_at'       => sanitize_text_field( isset( $context['provider_result_observed_at'] ) ? $context['provider_result_observed_at'] : '' ),
 				'mail_observed'                     => ( absint( $context['mail_successes'] ) + absint( $context['mail_failures'] ) ) > 0,
 				'mail_observed_at'                  => sanitize_text_field( isset( $context['mail_observed_at'] ) ? $context['mail_observed_at'] : '' ),
+				'mail_reroute_attempted'             => ! empty( $context['mail_reroute_attempted'] ),
+				'divi_provider_recipient_rerouted'   => ! empty( $context['divi_provider_recipient_rerouted'] ),
+				'recipient_rerouted'                 => ! empty( $context['recipient_rerouted'] ),
+				'mail_diagnostic_observations'       => absint( isset( $context['mail_diagnostic_observations'] ) ? $context['mail_diagnostic_observations'] : 0 ),
+				'mail_recipient_mismatch_count'      => absint( isset( $context['mail_recipient_mismatch_count'] ) ? $context['mail_recipient_mismatch_count'] : 0 ),
+				'final_recipient_domain'             => sanitize_text_field( isset( $context['final_recipient_domain'] ) ? $context['final_recipient_domain'] : '' ),
+				'final_sender_domain'                => sanitize_text_field( isset( $context['final_sender_domain'] ) ? $context['final_sender_domain'] : '' ),
+				'final_envelope_sender_domain'       => sanitize_text_field( isset( $context['final_envelope_sender_domain'] ) ? $context['final_envelope_sender_domain'] : '' ),
+				'final_reply_to_domain'              => sanitize_text_field( isset( $context['final_reply_to_domain'] ) ? $context['final_reply_to_domain'] : '' ),
+				'final_recipient_count'              => absint( isset( $context['final_recipient_count'] ) ? $context['final_recipient_count'] : 0 ),
+				'final_cc_count'                     => absint( isset( $context['final_cc_count'] ) ? $context['final_cc_count'] : 0 ),
+				'final_bcc_count'                    => absint( isset( $context['final_bcc_count'] ) ? $context['final_bcc_count'] : 0 ),
+				'mail_transport'                     => sanitize_key( isset( $context['mail_transport'] ) ? $context['mail_transport'] : '' ),
+				'message_id_present'                 => ! empty( $context['message_id_present'] ),
+				'message_id_domain'                  => sanitize_text_field( isset( $context['message_id_domain'] ) ? $context['message_id_domain'] : '' ),
 				'antispam_profile'                  => isset( $context['antispam_profile'] ) && is_array( $context['antispam_profile'] ) ? $context['antispam_profile'] : array(),
 				'antispam_bypasses'                 => isset( $context['antispam_bypasses'] ) && is_array( $context['antispam_bypasses'] ) ? $context['antispam_bypasses'] : array(),
 				'antispam_block'                    => isset( $context['antispam_block'] ) && is_array( $context['antispam_block'] ) ? $context['antispam_block'] : null,
@@ -1769,6 +1800,25 @@ class SiteAssure_Form_Auditor {
 	}
 
 	/**
+	 * Replace Divi's configured recipient before its notification is assembled.
+	 *
+	 * Divi exposes only the recipient to this filter. The signed request context
+	 * already scopes the change to one authorized form test, so normal visitor
+	 * submissions and every other form remain untouched.
+	 *
+	 * @param string|array $recipient Divi notification recipient.
+	 * @return string|array
+	 */
+	public function reroute_authorized_divi_recipient( $recipient ) {
+		if ( ! $this->is_cloud_divi_forms_test_running() ) {
+			return $recipient;
+		}
+
+		$this->cloud_form_test_context['divi_provider_recipient_rerouted'] = true;
+		return $this->cloud_form_test_context['inbox_address'];
+	}
+
+	/**
 	 * Reroute only the authorized test's WordPress mail calls to the independent
 	 * SiteAssure receiving address. Normal recipients are never contacted.
 	 *
@@ -1780,6 +1830,7 @@ class SiteAssure_Form_Auditor {
 			return $args;
 		}
 
+		$this->cloud_form_test_context['mail_reroute_attempted'] = true;
 		$args['to']      = $this->cloud_form_test_context['inbox_address'];
 		$args['subject'] = $this->authorized_test_subject( isset( $args['subject'] ) ? $args['subject'] : '' );
 		$args['headers'] = $this->sanitize_authorized_test_headers( isset( $args['headers'] ) ? $args['headers'] : array() );
@@ -1865,6 +1916,196 @@ class SiteAssure_Form_Auditor {
 		}
 		$clean[] = $run_header;
 		return $clean;
+	}
+
+	/**
+	 * Capture the final WordPress mail handoff without retaining any address,
+	 * subject, body, header value, or message identifier.
+	 *
+	 * @param array $mail_data WordPress mail event data.
+	 * @return void
+	 */
+	private function capture_authorized_mail_diagnostics( $mail_data = array() ) {
+		if ( ! $this->is_cloud_form_test_running() ) {
+			return;
+		}
+
+		global $phpmailer;
+		$to_addresses       = array();
+		$cc_addresses       = array();
+		$bcc_addresses      = array();
+		$reply_to_addresses = array();
+		$from_address       = '';
+		$envelope_sender    = '';
+		$mail_transport     = '';
+		$message_id         = '';
+
+		if ( is_object( $phpmailer ) ) {
+			try {
+				$to_addresses       = method_exists( $phpmailer, 'getToAddresses' ) ? $this->normalize_mail_diagnostic_addresses( $phpmailer->getToAddresses() ) : array();
+				$cc_addresses       = method_exists( $phpmailer, 'getCcAddresses' ) ? $this->normalize_mail_diagnostic_addresses( $phpmailer->getCcAddresses() ) : array();
+				$bcc_addresses      = method_exists( $phpmailer, 'getBccAddresses' ) ? $this->normalize_mail_diagnostic_addresses( $phpmailer->getBccAddresses() ) : array();
+				$reply_to_addresses = method_exists( $phpmailer, 'getReplyToAddresses' ) ? $this->normalize_mail_diagnostic_addresses( $phpmailer->getReplyToAddresses() ) : array();
+				$from_address       = isset( $phpmailer->From ) ? $this->first_mail_diagnostic_address( $phpmailer->From ) : '';
+				$envelope_sender    = isset( $phpmailer->Sender ) ? $this->first_mail_diagnostic_address( $phpmailer->Sender ) : '';
+				$mail_transport     = isset( $phpmailer->Mailer ) ? sanitize_key( (string) $phpmailer->Mailer ) : '';
+				$message_id         = method_exists( $phpmailer, 'getLastMessageID' ) ? (string) $phpmailer->getLastMessageID() : '';
+			} catch ( Throwable $exception ) {
+				// Event data below remains a safe fallback for custom mailer objects.
+			}
+		}
+
+		$mail_data = is_array( $mail_data ) ? $mail_data : array();
+		if ( ! $to_addresses && isset( $mail_data['to'] ) ) {
+			$to_addresses = $this->normalize_mail_diagnostic_addresses( $mail_data['to'] );
+		}
+		$headers = isset( $mail_data['headers'] ) ? $mail_data['headers'] : array();
+		if ( ! $cc_addresses ) {
+			$cc_addresses = $this->mail_diagnostic_header_addresses( $headers, 'cc' );
+		}
+		if ( ! $bcc_addresses ) {
+			$bcc_addresses = $this->mail_diagnostic_header_addresses( $headers, 'bcc' );
+		}
+		if ( ! $reply_to_addresses ) {
+			$reply_to_addresses = $this->mail_diagnostic_header_addresses( $headers, 'reply-to' );
+		}
+		if ( ! $from_address ) {
+			$from_addresses = $this->mail_diagnostic_header_addresses( $headers, 'from' );
+			$from_address   = $from_addresses ? reset( $from_addresses ) : '';
+		}
+
+		$expected_recipient = strtolower( sanitize_email( $this->cloud_form_test_context['inbox_address'] ) );
+		$recipient_matches  = 1 === count( $to_addresses )
+			&& $expected_recipient
+			&& hash_equals( $expected_recipient, strtolower( reset( $to_addresses ) ) )
+			&& 0 === count( $cc_addresses )
+			&& 0 === count( $bcc_addresses );
+
+		++$this->cloud_form_test_context['mail_diagnostic_observations'];
+		if ( ! $recipient_matches ) {
+			++$this->cloud_form_test_context['mail_recipient_mismatch_count'];
+		}
+		$this->cloud_form_test_context['recipient_rerouted'] = $this->cloud_form_test_context['mail_diagnostic_observations'] > 0
+			&& 0 === $this->cloud_form_test_context['mail_recipient_mismatch_count'];
+		$this->cloud_form_test_context['final_recipient_count'] = count( $to_addresses );
+		$this->cloud_form_test_context['final_cc_count']        = count( $cc_addresses );
+		$this->cloud_form_test_context['final_bcc_count']       = count( $bcc_addresses );
+		$this->cloud_form_test_context['final_recipient_domain'] = $this->merge_mail_diagnostic_value(
+			$this->cloud_form_test_context['final_recipient_domain'],
+			$this->summarize_mail_diagnostic_domains( $to_addresses )
+		);
+		$this->cloud_form_test_context['final_sender_domain'] = $this->merge_mail_diagnostic_value(
+			$this->cloud_form_test_context['final_sender_domain'],
+			$this->mail_diagnostic_domain( $from_address )
+		);
+		$this->cloud_form_test_context['final_envelope_sender_domain'] = $this->merge_mail_diagnostic_value(
+			$this->cloud_form_test_context['final_envelope_sender_domain'],
+			$this->mail_diagnostic_domain( $envelope_sender )
+		);
+		$this->cloud_form_test_context['final_reply_to_domain'] = $this->merge_mail_diagnostic_value(
+			$this->cloud_form_test_context['final_reply_to_domain'],
+			$this->summarize_mail_diagnostic_domains( $reply_to_addresses )
+		);
+		$this->cloud_form_test_context['mail_transport'] = $this->merge_mail_diagnostic_value(
+			$this->cloud_form_test_context['mail_transport'],
+			$mail_transport
+		);
+		if ( '' !== trim( $message_id ) ) {
+			$this->cloud_form_test_context['message_id_present'] = true;
+			$this->cloud_form_test_context['message_id_domain']  = $this->merge_mail_diagnostic_value(
+				$this->cloud_form_test_context['message_id_domain'],
+				$this->mail_diagnostic_domain( $message_id )
+			);
+		}
+	}
+
+	/** Normalize mailer recipients for in-memory comparison only. */
+	private function normalize_mail_diagnostic_addresses( $recipients ) {
+		$addresses = array();
+		foreach ( is_array( $recipients ) ? $recipients : array( $recipients ) as $recipient ) {
+			if ( is_array( $recipient ) ) {
+				if ( isset( $recipient[0] ) && is_scalar( $recipient[0] ) && is_email( sanitize_email( (string) $recipient[0] ) ) ) {
+					$addresses[] = strtolower( sanitize_email( (string) $recipient[0] ) );
+					continue;
+				}
+				$addresses = array_merge( $addresses, $this->normalize_mail_diagnostic_addresses( array_values( $recipient ) ) );
+				continue;
+			}
+			if ( ! is_scalar( $recipient ) ) {
+				continue;
+			}
+			$value = trim( (string) $recipient );
+			if ( preg_match_all( '/<\s*([^<>]+@[^<>]+)\s*>/', $value, $matches ) && ! empty( $matches[1] ) ) {
+				$addresses = array_merge( $addresses, $this->normalize_mail_diagnostic_addresses( $matches[1] ) );
+				continue;
+			}
+			foreach ( preg_split( '/\s*,\s*/', $value ) as $candidate ) {
+				$email = sanitize_email( trim( (string) $candidate ) );
+				if ( $email && is_email( $email ) ) {
+					$addresses[] = strtolower( $email );
+				}
+			}
+		}
+		return array_values( array_unique( $addresses ) );
+	}
+
+	/** Return the first valid address from a mailer value. */
+	private function first_mail_diagnostic_address( $value ) {
+		$addresses = $this->normalize_mail_diagnostic_addresses( $value );
+		return $addresses ? reset( $addresses ) : '';
+	}
+
+	/** Read one address-bearing header without retaining its original value. */
+	private function mail_diagnostic_header_addresses( $headers, $header_name ) {
+		$values      = array();
+		$header_name = strtolower( (string) $header_name );
+		$lines       = is_string( $headers ) ? preg_split( '/\r\n|\r|\n/', $headers ) : (array) $headers;
+		foreach ( $lines as $key => $line ) {
+			if ( is_string( $key ) && $header_name === strtolower( trim( $key ) ) ) {
+				$values[] = $line;
+				continue;
+			}
+			if ( ! is_scalar( $line ) || ! preg_match( '/^\s*' . preg_quote( $header_name, '/' ) . '\s*:\s*(.+)$/i', (string) $line, $matches ) ) {
+				continue;
+			}
+			$values[] = $matches[1];
+		}
+		return $this->normalize_mail_diagnostic_addresses( $values );
+	}
+
+	/** Return a domain only; the local part is never persisted. */
+	private function mail_diagnostic_domain( $address ) {
+		$address = trim( (string) $address, " <>\t\n\r\0\x0B" );
+		$at      = strrpos( $address, '@' );
+		if ( false === $at ) {
+			return '';
+		}
+		$domain = strtolower( substr( $address, $at + 1 ) );
+		$domain = preg_replace( '/[^a-z0-9.-]/', '', $domain );
+		return substr( (string) $domain, 0, 253 );
+	}
+
+	/** Summarize one or more addresses as a single domain or "multiple". */
+	private function summarize_mail_diagnostic_domains( $addresses ) {
+		$domains = array();
+		foreach ( (array) $addresses as $address ) {
+			$domain = $this->mail_diagnostic_domain( $address );
+			if ( $domain ) {
+				$domains[] = $domain;
+			}
+		}
+		$domains = array_values( array_unique( $domains ) );
+		return count( $domains ) > 1 ? 'multiple' : ( $domains ? reset( $domains ) : '' );
+	}
+
+	/** Preserve a stable privacy-safe value across multiple notification calls. */
+	private function merge_mail_diagnostic_value( $current, $observed ) {
+		$current  = sanitize_text_field( (string) $current );
+		$observed = sanitize_text_field( (string) $observed );
+		if ( ! $observed || $current === $observed ) {
+			return $current;
+		}
+		return $current ? 'multiple' : $observed;
 	}
 
 	/**
@@ -3143,6 +3384,14 @@ class SiteAssure_Form_Auditor {
 				'notification_status'         => 'unknown',
 				'notification_message'        => __( 'Notification handoff has not been checked yet.', 'site-assurance' ),
 				'notification_count'          => 0,
+				'cloud_test_run_id'           => '',
+				'cloud_test_status'           => '',
+				'cloud_submission_status'     => '',
+				'cloud_mail_handoff_status'   => '',
+				'cloud_inbound_email_status'  => '',
+				'cloud_confirmation_status'   => '',
+				'cloud_test_trigger'          => '',
+				'cloud_tested_at'             => '',
 				'last_presence_check_at'      => '',
 				'presence_status'             => 'unknown',
 				'presence_message'            => __( 'No live placement check has run yet.', 'site-assurance' ),
@@ -3249,18 +3498,24 @@ class SiteAssure_Form_Auditor {
 				'title'    => sanitize_text_field( isset( $form['title'] ) ? $form['title'] : $form_key ),
 			);
 
-			if ( ! empty( $capabilities['validation_check'] ) ) {
+			$cloud_submission = $this->get_cloud_transaction_signal( $runtime, 'submission' );
+			if ( ! empty( $capabilities['validation_check'] ) || ( ! empty( $form['transaction_supported'] ) && ! empty( $cloud_submission['available'] ) ) ) {
 				++$summary['validation_supported'];
-				$validation_status = isset( $runtime['validation_status'] ) ? sanitize_key( $runtime['validation_status'] ) : 'unknown';
+				$validation_status = ! empty( $capabilities['validation_check'] )
+					? ( isset( $runtime['validation_status'] ) ? sanitize_key( $runtime['validation_status'] ) : 'unknown' )
+					: $cloud_submission['status'];
 				$this->increment_summary_status( $summary, 'validation', $validation_status );
 				if ( in_array( $validation_status, array( 'warning', 'critical' ), true ) ) {
 					$summary['validation_attention_forms'][] = $form_reference;
 				}
 			}
 
-			if ( ! empty( $capabilities['notification_handoff'] ) ) {
+			$cloud_handoff = $this->get_cloud_transaction_signal( $runtime, 'handoff' );
+			if ( ! empty( $capabilities['notification_handoff'] ) || ( ! empty( $form['transaction_supported'] ) && ! empty( $cloud_handoff['available'] ) ) ) {
 				++$summary['notification_supported'];
-				$notification_status = isset( $runtime['notification_status'] ) ? sanitize_key( $runtime['notification_status'] ) : 'unknown';
+				$notification_status = ! empty( $capabilities['notification_handoff'] )
+					? ( isset( $runtime['notification_status'] ) ? sanitize_key( $runtime['notification_status'] ) : 'unknown' )
+					: $cloud_handoff['status'];
 				$this->increment_summary_status( $summary, 'notification', $notification_status );
 				if ( in_array( $notification_status, array( 'warning', 'critical' ), true ) ) {
 					$summary['notification_attention_forms'][] = $form_reference;
@@ -3889,6 +4144,114 @@ class SiteAssure_Form_Auditor {
 		if ( $changed ) { $this->cf7_forms_cache = null; do_action( 'siteassure_form_presence_updated' ); }
 	}
 
+	/**
+	 * Import privacy-safe controlled cloud outcomes into each tracked form's
+	 * local runtime record. These fields remain separate from local validation
+	 * and provider handoff checks so the Forms screen can name its evidence.
+	 *
+	 * @param array $results Latest result per cloud form monitor.
+	 * @return void
+	 */
+	public function reconcile_cloud_transactions( $results ) {
+		$changed = false;
+		$count   = 0;
+		foreach ( (array) $results as $result ) {
+			if ( ++$count > 100 || ! is_array( $result ) || empty( $result['form_key'] ) || empty( $result['run_id'] ) || empty( $result['completed_at'] ) ) {
+				continue;
+			}
+			$parsed = $this->parse_form_key( sanitize_text_field( $result['form_key'] ) );
+			if ( empty( $parsed['key'] ) || ! $this->is_form_tracked( $parsed['provider'], $parsed['id'] ) ) {
+				continue;
+			}
+			$completed_at = sanitize_text_field( $result['completed_at'] );
+			$completed_ts = strtotime( $completed_at . ( preg_match( '/(?:Z|[+-]\d\d:?\d\d)$/', $completed_at ) ? '' : ' UTC' ) );
+			if ( ! $completed_ts || $completed_ts > time() + ( 5 * MINUTE_IN_SECONDS ) ) {
+				continue;
+			}
+			$runtime     = $this->get_form_runtime( $parsed['key'] );
+			$existing_ts = ! empty( $runtime['cloud_tested_at'] ) ? absint( get_gmt_from_date( $runtime['cloud_tested_at'], 'U' ) ) : 0;
+			if ( $existing_ts > $completed_ts || ( $existing_ts === $completed_ts && isset( $runtime['cloud_test_run_id'] ) && $runtime['cloud_test_run_id'] === sanitize_text_field( $result['run_id'] ) ) ) {
+				continue;
+			}
+
+			$runtime['cloud_test_run_id']          = substr( sanitize_text_field( $result['run_id'] ), 0, 190 );
+			$runtime['cloud_test_status']          = $this->sanitize_cloud_transaction_value( isset( $result['status'] ) ? $result['status'] : '', array( 'passed', 'failed', 'timed_out' ) );
+			$runtime['cloud_submission_status']    = $this->sanitize_cloud_transaction_value( isset( $result['submission_status'] ) ? $result['submission_status'] : '', array( 'pending', 'passed', 'failed' ) );
+			$runtime['cloud_mail_handoff_status']  = $this->sanitize_cloud_transaction_value( isset( $result['mail_handoff_status'] ) ? $result['mail_handoff_status'] : '', array( 'pending', 'passed', 'failed', 'unknown' ) );
+			$runtime['cloud_inbound_email_status'] = $this->sanitize_cloud_transaction_value( isset( $result['inbound_email_status'] ) ? $result['inbound_email_status'] : '', array( 'pending', 'received', 'missing' ) );
+			$runtime['cloud_confirmation_status']  = $this->sanitize_cloud_transaction_value( isset( $result['confirmation_status'] ) ? $result['confirmation_status'] : '', array( 'not_required', 'pending_retry', 'confirmed_failed', 'recovered' ) );
+			$runtime['cloud_test_trigger']         = $this->sanitize_cloud_transaction_value( isset( $result['trigger_type'] ) ? $result['trigger_type'] : '', array( 'manual', 'scheduled', 'retry', 'post_update' ) );
+			$runtime['cloud_tested_at']            = get_date_from_gmt( gmdate( 'Y-m-d H:i:s', $completed_ts ) );
+			$this->save_form_runtime( $parsed['key'], $runtime );
+			$changed = true;
+		}
+		if ( $changed ) {
+			$this->cf7_forms_cache = null;
+			do_action( 'siteassure_form_cloud_transaction_updated' );
+		}
+	}
+
+	/**
+	 * Convert the latest controlled cloud result into a display-safe health
+	 * signal without replacing the provider's independent local result.
+	 *
+	 * @param array  $runtime Form runtime data.
+	 * @param string $signal  submission or handoff.
+	 * @return array
+	 */
+	public function get_cloud_transaction_signal( $runtime, $signal ) {
+		$runtime = is_array( $runtime ) ? $runtime : array();
+		if ( empty( $runtime['cloud_test_run_id'] ) || empty( $runtime['cloud_tested_at'] ) ) {
+			return array( 'available' => false, 'status' => 'info', 'message' => '', 'detail' => '' );
+		}
+		$test_status  = sanitize_key( isset( $runtime['cloud_test_status'] ) ? $runtime['cloud_test_status'] : '' );
+		$confirmation = sanitize_key( isset( $runtime['cloud_confirmation_status'] ) ? $runtime['cloud_confirmation_status'] : '' );
+		$tested_at    = sanitize_text_field( $runtime['cloud_tested_at'] );
+		$pending_retry = 'pending_retry' === $confirmation;
+
+		if ( 'submission' === $signal ) {
+			$outcome = sanitize_key( isset( $runtime['cloud_submission_status'] ) ? $runtime['cloud_submission_status'] : '' );
+			if ( 'passed' === $outcome ) {
+				$status  = 'pass';
+				$message = __( 'The controlled cloud submission completed successfully.', 'site-assurance' );
+			} elseif ( 'failed' === $outcome ) {
+				$status  = $pending_retry ? 'warning' : 'critical';
+				$message = $pending_retry ? __( 'The cloud submission needs a confirmation attempt before it is treated as failed.', 'site-assurance' ) : __( 'The controlled cloud submission did not complete successfully.', 'site-assurance' );
+			} else {
+				$status  = in_array( $test_status, array( 'failed', 'timed_out' ), true ) ? 'warning' : 'info';
+				$message = __( 'The latest cloud test did not produce a conclusive submission result.', 'site-assurance' );
+			}
+		} else {
+			$outcome = sanitize_key( isset( $runtime['cloud_mail_handoff_status'] ) ? $runtime['cloud_mail_handoff_status'] : '' );
+			$receipt = sanitize_key( isset( $runtime['cloud_inbound_email_status'] ) ? $runtime['cloud_inbound_email_status'] : '' );
+			if ( 'passed' === $outcome ) {
+				$status = 'pass';
+				$message = 'received' === $receipt
+					? __( 'The cloud test confirmed the notification handoff and received the verification email.', 'site-assurance' )
+					: __( 'The cloud test confirmed the notification handoff.', 'site-assurance' );
+			} elseif ( 'failed' === $outcome ) {
+				$status  = $pending_retry ? 'warning' : 'critical';
+				$message = $pending_retry ? __( 'The notification handoff needs a confirmation attempt before it is treated as failed.', 'site-assurance' ) : __( 'The cloud test did not confirm the notification handoff.', 'site-assurance' );
+			} else {
+				$status  = in_array( $test_status, array( 'failed', 'timed_out' ), true ) ? 'warning' : 'info';
+				$message = __( 'The latest cloud test did not produce a conclusive notification handoff result.', 'site-assurance' );
+			}
+		}
+
+		return array(
+			'available' => true,
+			'status'    => $status,
+			'message'   => $message,
+			'detail'    => sprintf( /* translators: %s: human-readable cloud test time. */ __( 'Cloud test · %s', 'site-assurance' ), SiteAssure_Utils::format_date( $tested_at ) ),
+		);
+	}
+
+	/** Allow only documented cloud transaction status values. */
+	private function sanitize_cloud_transaction_value( $value, $allowed ) {
+		$value = sanitize_key( $value );
+		return in_array( $value, $allowed, true ) ? $value : '';
+	}
+
 	/** Reclassify legacy DNS failures and start their recovery without a full scan. */
 	public function upgrade_form_presence_retries() {
 		$changed = false;
@@ -4009,6 +4372,7 @@ class SiteAssure_Form_Auditor {
 	 */
 	public function record_mail_success( $mail_data ) {
 		if ( $this->is_cloud_form_test_running() ) {
+			$this->capture_authorized_mail_diagnostics( is_array( $mail_data ) ? $mail_data : array() );
 			++$this->cloud_form_test_context['mail_successes'];
 			$this->cloud_form_test_context['mail_observed_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' );
 			return;
@@ -4066,6 +4430,8 @@ class SiteAssure_Form_Auditor {
 	 */
 	public function record_mail_failure( $error ) {
 		if ( $this->is_cloud_form_test_running() ) {
+			$error_data = is_wp_error( $error ) ? $error->get_error_data() : array();
+			$this->capture_authorized_mail_diagnostics( is_array( $error_data ) ? $error_data : array() );
 			++$this->cloud_form_test_context['mail_failures'];
 			$this->cloud_form_test_context['last_mail_error'] = is_wp_error( $error ) ? SiteAssure_Utils::sanitize_mail_error( $error->get_error_message() ) : __( 'WordPress reported an unknown mail-processing error.', 'site-assurance' );
 			$this->cloud_form_test_context['mail_observed_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' );

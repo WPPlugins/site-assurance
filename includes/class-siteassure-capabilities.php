@@ -241,8 +241,10 @@ class SiteAssure_Capabilities {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
 
-		$plugins  = get_plugins();
-		$selected = array_values( array_intersect( array_unique( array_filter( array_map( 'sanitize_text_field', (array) $selected ) ) ), array_keys( $plugins ) ) );
+		$plugins             = get_plugins();
+		$selected            = array_values( array_unique( array_filter( array_map( 'sanitize_text_field', (array) $selected ) ) ) );
+		$unavailable_selected = array_values( array_diff( $selected, array_keys( $plugins ) ) );
+		$selected            = array_values( array_intersect( $selected, array_keys( $plugins ) ) );
 		$families = array();
 		$slug_map = array();
 
@@ -294,6 +296,7 @@ class SiteAssure_Capabilities {
 			}
 		}
 
+		$selected = array_values( array_unique( array_merge( $selected, $unavailable_selected ) ) );
 		sort( $selected );
 		return $selected;
 	}
@@ -487,6 +490,27 @@ class SiteAssure_Capabilities {
 				),
 				$id
 			);
+		}
+
+		// Retain saved required components that remain explicitly selected even
+		// after their files disappear. This keeps an unexpected deletion visible
+		// until an administrator deliberately stops monitoring that component.
+		foreach ( $saved as $id => $saved_capability ) {
+			$saved_required = isset( $saved_capability['required_plugins'] ) && is_array( $saved_capability['required_plugins'] )
+				? $saved_capability['required_plugins']
+				: array();
+			$retained_required = array_intersect_key( $saved_required, array_fill_keys( $selected, true ) );
+			if ( ! $retained_required ) {
+				continue;
+			}
+			if ( isset( $capabilities[ $id ] ) ) {
+				$capabilities[ $id ]['required_plugins'] = array_merge( $capabilities[ $id ]['required_plugins'], $retained_required );
+				$capabilities[ $id ] = $this->sanitize_capability( $capabilities[ $id ], $id );
+				continue;
+			}
+			$saved_capability['required_plugins'] = $retained_required;
+			$saved_capability['enabled']          = 1;
+			$capabilities[ $id ] = $this->sanitize_capability( $saved_capability, $id );
 		}
 
 		return $capabilities;
@@ -1237,6 +1261,40 @@ class SiteAssure_Capabilities {
 		} else {
 			delete_option( self::INTENTIONAL_DEACTIVATIONS_OPTION );
 		}
+	}
+
+	/**
+	 * Stop monitoring one inactive or unavailable protected plugin.
+	 *
+	 * @param string $plugin Exact saved plugin basename.
+	 * @return array|WP_Error Updated settings and installation state, or error.
+	 */
+	public function stop_monitoring_plugin( $plugin ) {
+		$plugin = sanitize_text_field( $plugin );
+		if ( ! $plugin || SITEASSURE_BASENAME === $plugin || ! preg_match( '~^[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?$~', $plugin ) ) {
+			return new WP_Error( 'protected_plugin_invalid', __( 'The protected plugin identifier is invalid.', 'site-assurance' ) );
+		}
+		$settings = SiteAssure_Utils::get_settings();
+		if ( ! in_array( $plugin, (array) $settings['protected_plugins'], true ) ) {
+			return new WP_Error( 'protected_plugin_not_monitored', __( 'This plugin is no longer selected for monitoring.', 'site-assurance' ) );
+		}
+		$installed = false;
+		foreach ( $this->get_plugin_inventory() as $item ) {
+			if ( empty( $item['file'] ) || $item['file'] !== $plugin ) {
+				continue;
+			}
+			$installed = true;
+			if ( ! empty( $item['active'] ) ) {
+				return new WP_Error( 'protected_plugin_active', __( 'An active protected plugin cannot be removed from monitoring.', 'site-assurance' ) );
+			}
+			break;
+		}
+		$settings['protected_plugins'] = array_values( array_diff( (array) $settings['protected_plugins'], array( $plugin ) ) );
+		$settings['protected_capabilities'] = $this->build_capabilities_from_selection( $settings['protected_plugins'], (array) $settings['protected_capabilities'] );
+		update_option( 'siteassure_settings', $settings, false );
+		$this->clear_intentional_plugin_deactivation( $plugin );
+		delete_option( 'siteassure_protected_runtime' );
+		return array( 'settings' => $settings, 'installed' => $installed );
 	}
 
 

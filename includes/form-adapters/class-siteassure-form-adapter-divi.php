@@ -272,7 +272,7 @@ class SiteAssure_Form_Adapter_Divi extends SiteAssure_Form_Adapter_Abstract {
 
 	/** Build a controlled browser transaction profile. */
 	public function get_transaction_profile( $form_id, $form_url, $run_id, $inbox_address, $scenario = 'standard' ) {
-		unset( $run_id, $scenario );
+		unset( $run_id, $inbox_address, $scenario );
 		$id = sanitize_text_field( (string) $form_id );
 		if ( ! preg_match( '/^[A-Za-z0-9_-]{1,80}$/', $id ) ) {
 			return new WP_Error( 'invalid_form', __( 'The Divi contact-form identifier is invalid.', 'site-assurance' ) );
@@ -286,6 +286,11 @@ class SiteAssure_Form_Adapter_Divi extends SiteAssure_Form_Adapter_Abstract {
 				return new WP_Error( 'unsupported_form', ! empty( $form['transaction_reason'] ) ? $form['transaction_reason'] : __( 'This Divi contact form is not eligible for a controlled transaction.', 'site-assurance' ) );
 			}
 
+			$site_host  = strtolower( (string) wp_parse_url( $form_url, PHP_URL_HOST ) );
+			$test_email = sanitize_email( 'siteassure@' . ( $site_host ? $site_host : 'example.com' ) );
+			if ( ! is_email( $test_email ) ) {
+				$test_email = 'siteassure@example.com';
+			}
 			$fields = array();
 			foreach ( (array) $form['_fields'] as $field ) {
 				$field_id = sanitize_text_field( isset( $field['id'] ) ? $field['id'] : '' );
@@ -298,7 +303,30 @@ class SiteAssure_Form_Adapter_Divi extends SiteAssure_Form_Adapter_Abstract {
 					$kind = 'checkbox';
 				}
 				$values = $this->option_values( isset( $field['options'] ) ? $field['options'] : array() );
-				$value  = 'email' === $kind ? sanitize_email( $inbox_address ) : ( $values ? $values[0] : ( 'checkbox' === $kind ? '1' : 'SiteAssure Divi test' ) );
+				$field_hint = strtolower( $field_id );
+				if ( 'text' === $kind && preg_match( '/(?:phone|tel|mobile)/', $field_hint ) ) {
+					$kind = 'tel';
+				}
+				if ( 'email' === $kind ) {
+					// Keep the visitor field distinct from the independent receiving
+					// address. Divi commonly copies this value into Reply-To, and some
+					// relays suppress messages that reply to their own recipient.
+					$value = $test_email;
+				} elseif ( $values ) {
+					$value = $values[0];
+				} elseif ( 'checkbox' === $kind ) {
+					$value = '1';
+				} elseif ( 'tel' === $kind || preg_match( '/(?:phone|tel|mobile)/', $field_hint ) ) {
+					$value = '416-555-0134';
+				} elseif ( 'textarea' === $kind || preg_match( '/(?:message|comment|details|question|inquiry)/', $field_hint ) ) {
+					$value = __( 'This is an automated SiteAssure form test. No response is required.', 'site-assurance' );
+				} elseif ( preg_match( '/(?:name|first|last)/', $field_hint ) ) {
+					$value = 'SiteAssure Test';
+				} elseif ( preg_match( '/subject/', $field_hint ) ) {
+					$value = 'Automated SiteAssure form test';
+				} else {
+					$value = 'SiteAssure Test';
+				}
 				// Divi normalizes rendered data-original_id values to lowercase on
 				// some generations even when the builder saved mixed-case IDs.
 				$selector = '[data-original_id="' . $field_id . '" i]';

@@ -79,8 +79,10 @@ class SiteAssure_Admin {
 		add_action( 'admin_post_siteassure_run_scan', array( $this, 'ajax_run_scan' ) );
 		add_action( 'wp_ajax_siteassure_onboarding_check_access', array( $this, 'ajax_onboarding_check_access' ) );
 		add_action( 'wp_ajax_siteassure_onboarding_search_pages', array( $this, 'ajax_onboarding_search_pages' ) );
+		add_action( 'wp_ajax_siteassure_initial_scan_status', array( $this, 'ajax_initial_scan_status' ) );
 		add_action( 'wp_ajax_siteassure_cloud_status_refresh', array( $this, 'ajax_cloud_status_refresh' ) );
 		add_action( 'admin_post_siteassure_save_monitoring', array( $this, 'save_monitoring' ) );
+		add_action( 'admin_post_siteassure_stop_monitoring_plugin', array( $this, 'stop_monitoring_plugin' ) );
 		add_action( 'admin_post_siteassure_onboarding_save', array( $this, 'save_onboarding' ) );
 		add_action( 'admin_post_siteassure_restart_onboarding', array( $this, 'restart_onboarding' ) );
 		add_action( 'admin_post_siteassure_exit_onboarding', array( $this, 'exit_onboarding' ) );
@@ -215,6 +217,17 @@ class SiteAssure_Admin {
 					'starting' => __( 'Preparing frontend form discovery…', 'site-assurance' ),
 					'error'    => __( 'Form-location discovery could not continue.', 'site-assurance' ),
 					'complete' => __( 'Discovery complete. Forms and their known locations are updated below.', 'site-assurance' ),
+					'statusComplete' => __( 'Complete', 'site-assurance' ),
+					'statusScanning' => __( 'Scanning', 'site-assurance' ),
+					'statusIdle' => __( 'Not run', 'site-assurance' ),
+					'smartLabel' => __( 'Smart discovery', 'site-assurance' ),
+					'fullLabel' => __( 'Full discovery', 'site-assurance' ),
+					/* translators: %s: smart or full discovery label. */
+					'summaryComplete' => __( '%s complete', 'site-assurance' ),
+					/* translators: %s: smart or full discovery label. */
+					'summaryRunning' => __( '%s in progress', 'site-assurance' ),
+					'lastCheckedNow' => __( 'Last checked just now.', 'site-assurance' ),
+					'idleDetail' => __( 'Discovery has not run yet.', 'site-assurance' ),
 					'refreshError' => __( 'Discovery finished, but the form list could not refresh. Save your choices before refreshing the page.', 'site-assurance' ),
 					'listChanged' => __( 'Discovery finished. Save your choices before refreshing the form list.', 'site-assurance' ),
 					/* translators: %s: previously selected public form page URL. */
@@ -297,6 +310,8 @@ class SiteAssure_Admin {
 		$post_type = sanitize_key( $post_type );
 		$known_template_types = array(
 			'elementor_library',
+			'elementor-hf',
+			'elementor_hf',
 			'wp_template',
 			'wp_template_part',
 			'wp_block',
@@ -527,7 +542,7 @@ class SiteAssure_Admin {
 				continue;
 			}
 			$page_key = strtolower( untrailingslashit( $url ) );
-			if ( ! isset( $selected[ $page_key ] ) && $this->is_onboarding_template_post( absint( $page_id ), $url ) ) {
+			if ( $this->is_onboarding_template_post( absint( $page_id ), $url ) ) {
 				continue;
 			}
 			$post_type   = get_post_type( absint( $page_id ) );
@@ -661,6 +676,12 @@ class SiteAssure_Admin {
 			update_option( 'siteassure_settings', $settings, false );
 			$this->scanner->reconcile_monitoring_configuration( $previous_settings, $settings );
 			do_action( 'siteassure_monitoring_settings_changed' );
+			if ( $this->cloud->is_connected() ) {
+				$remote_result = $this->cloud->send_remote_monitors();
+				if ( ! is_wp_error( $remote_result ) ) {
+					wp_clear_scheduled_hook( 'siteassure_cloud_remote_monitors_soon' );
+				}
+			}
 			$this->redirect_onboarding( 'plugins' );
 		}
 
@@ -702,6 +723,16 @@ class SiteAssure_Admin {
 			update_option( 'siteassure_settings', $settings, false );
 			$this->scanner->reconcile_monitoring_configuration( $previous_settings, $settings );
 			do_action( 'siteassure_form_settings_changed' );
+			if ( $this->cloud->is_connected() ) {
+				$form_result   = $this->cloud->send_form_monitors();
+				$remote_result = $this->cloud->send_remote_monitors();
+				if ( ! is_wp_error( $form_result ) ) {
+					wp_clear_scheduled_hook( 'siteassure_cloud_form_monitors_soon' );
+				}
+				if ( ! is_wp_error( $remote_result ) ) {
+					wp_clear_scheduled_hook( 'siteassure_cloud_remote_monitors_soon' );
+				}
+			}
 			$this->redirect_onboarding( SiteAssure_Utils::is_woocommerce_active() ? 'woocommerce' : 'cloud' );
 		}
 
@@ -936,7 +967,7 @@ class SiteAssure_Admin {
 				$recommended = false;
 			}
 			$key = strtolower( untrailingslashit( $url ) );
-			if ( ! isset( $selected[ $key ] ) && $post_id && $this->is_onboarding_template_post( $post_id, $url ) ) {
+			if ( $post_id && $this->is_onboarding_template_post( $post_id, $url ) ) {
 				return;
 			}
 			if ( isset( $choices[ $key ] ) ) {
@@ -1416,6 +1447,39 @@ class SiteAssure_Admin {
 	}
 
 	/**
+	 * Report when the dashboard can replace its first-scan animation with a score.
+	 *
+	 * @return void
+	 */
+	public function ajax_initial_scan_status() {
+		check_ajax_referer( 'siteassure_admin', 'nonce' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'You are not allowed to refresh the scan status.', 'site-assurance' ) ), 403 );
+		}
+
+		$latest          = $this->normalize_latest_scan( $this->logger->get_latest_scan() );
+		$cloud_connected = $this->cloud->is_connected();
+		$cloud_score     = array();
+		if ( $cloud_connected ) {
+			// Refresh at a bounded cadence while the first local and cloud results are
+			// settling so a completed score can replace the animation without a
+			// manual browser refresh.
+			$this->cloud->maybe_sync_state( 10 );
+			$cloud_score = $this->cloud->get_monitoring_score();
+		}
+
+		$cloud_ready = $cloud_connected && isset( $cloud_score['score'] ) && is_numeric( $cloud_score['score'] );
+		$ready       = $cloud_connected ? $cloud_ready : (bool) $latest;
+		wp_send_json_success(
+			array(
+				'ready'          => $ready,
+				'local_complete' => (bool) $latest,
+				'running'        => (bool) get_transient( 'siteassure_onboarding_initial_scan_running' ),
+			)
+		);
+	}
+
+	/**
 	 * Save monitoring configuration.
 	 *
 	 * @return void
@@ -1460,11 +1524,12 @@ class SiteAssure_Admin {
 		$installed_files = array_values( wp_list_pluck( $inventory, 'file' ) );
 		$active_files    = array_values( wp_list_pluck( array_filter( $inventory, static function ( $plugin ) { return ! empty( $plugin['active'] ); } ), 'file' ) );
 		$inactive_protected = array_values( array_diff( array_intersect( (array) $settings['protected_plugins'], $installed_files ), $active_files ) );
+		$unavailable_protected = array_values( array_diff( (array) $settings['protected_plugins'], $installed_files ) );
 		$protected       = isset( $_POST['protected_plugins'] ) && is_array( $_POST['protected_plugins'] )
 			? array_values( array_unique( siteassure_sanitize_request( wp_unslash( $_POST['protected_plugins'] ), 'text_list' ) ) ) // phpcs:ignore WordPress.Security.NonceVerification.Missing
 			: array();
 		$protected       = array_values( array_intersect( $protected, $active_files ) );
-		$protected       = array_values( array_unique( array_merge( $protected, $this->capabilities->get_automatically_protected_plugins(), $inactive_protected ) ) );
+		$protected       = array_values( array_unique( array_merge( $protected, $this->capabilities->get_automatically_protected_plugins(), $inactive_protected, $unavailable_protected ) ) );
 		$protected       = $this->capabilities->expand_protected_selection( $protected );
 
 		$settings['protected_plugins']             = $protected;
@@ -1480,6 +1545,12 @@ class SiteAssure_Admin {
 		$this->scanner->reconcile_monitoring_configuration( $previous_settings, $settings );
 		delete_option( 'siteassure_protected_runtime' );
 		do_action( 'siteassure_monitoring_settings_changed' );
+		if ( $this->cloud->is_connected() ) {
+			$remote_result = $this->cloud->send_remote_monitors();
+			if ( ! is_wp_error( $remote_result ) ) {
+				wp_clear_scheduled_hook( 'siteassure_cloud_remote_monitors_soon' );
+			}
+		}
 
 		$this->logger->log_event(
 			'monitoring_protection_updated',
@@ -1495,6 +1566,40 @@ class SiteAssure_Admin {
 		);
 
 		wp_safe_redirect( add_query_arg( 'updated', '1', admin_url( 'admin.php?page=site-assurance-monitoring' ) ) );
+		exit;
+	}
+
+	/** Stop monitoring an inactive or no-longer-installed protected plugin. */
+	public function stop_monitoring_plugin() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'You are not allowed to change protected plugin monitoring.', 'site-assurance' ) );
+		}
+		check_admin_referer( 'siteassure_stop_monitoring_plugin' );
+		$plugin = isset( $_POST['plugin_file'] ) && is_scalar( $_POST['plugin_file'] )
+			? sanitize_text_field( wp_unslash( $_POST['plugin_file'] ) ) // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The action nonce is verified above.
+			: '';
+		$result = $this->capabilities->stop_monitoring_plugin( $plugin );
+		if ( is_wp_error( $result ) ) {
+			wp_safe_redirect( add_query_arg( 'plugin_monitoring_stopped', '0', admin_url( 'admin.php?page=site-assurance' ) ) );
+			exit;
+		}
+		$this->scanner->reconcile_active_incidents_with_current_configuration( $result['settings'] );
+		$this->scanner->run( 'settings_change' );
+		$this->logger->log_event(
+			'protected_plugin_monitoring_stopped',
+			'info',
+			__( 'Protected plugin monitoring stopped', 'site-assurance' ),
+			sprintf(
+				/* translators: %s: plugin name. */
+				__( '%s was intentionally removed from the protected functionality baseline.', 'site-assurance' ),
+				$this->capabilities->plugin_name( $plugin )
+			),
+			array( 'area' => 'capabilities', 'plugin' => $plugin )
+		);
+		if ( $this->cloud->is_connected() ) {
+			$this->cloud->send_capabilities();
+		}
+		wp_safe_redirect( add_query_arg( 'plugin_monitoring_stopped', '1', admin_url( 'admin.php?page=site-assurance' ) ) );
 		exit;
 	}
 
@@ -1605,8 +1710,14 @@ class SiteAssure_Admin {
 		if ( $this->cloud->is_connected() ) {
 			// Form selection is an explicit administrator action. Sync it now so
 			// removed forms disappear from cloud inventory without waiting for cron.
-			$this->cloud->send_form_monitors();
-			$this->cloud->send_remote_monitors();
+			$form_result   = $this->cloud->send_form_monitors();
+			$remote_result = $this->cloud->send_remote_monitors();
+			if ( ! is_wp_error( $form_result ) ) {
+				wp_clear_scheduled_hook( 'siteassure_cloud_form_monitors_soon' );
+			}
+			if ( ! is_wp_error( $remote_result ) ) {
+				wp_clear_scheduled_hook( 'siteassure_cloud_remote_monitors_soon' );
+			}
 		}
 
 		wp_safe_redirect( add_query_arg( 'updated', '1', admin_url( 'admin.php?page=site-assurance-forms' ) ) );
@@ -2186,6 +2297,12 @@ class SiteAssure_Admin {
 			<div class="siteassure-toast siteassure-toast--<?php echo $repaired ? 'success' : 'critical'; ?>"><?php echo wp_kses( $this->icon( $repaired ? 'check' : 'alert', 17 ), SiteAssure_Utils::icon_allowed_html() ); ?><span><?php echo esc_html( $repaired ? __( 'The automatic assurance schedule was created successfully.', 'site-assurance' ) : __( 'WordPress did not create the schedule. Check whether WP-Cron is disabled or blocked by the server.', 'site-assurance' ) ); ?></span></div>
 			<?php
 		}
+		if ( isset( $_GET['plugin_monitoring_stopped'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$stopped = '1' === sanitize_key( wp_unslash( $_GET['plugin_monitoring_stopped'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			?>
+			<div class="siteassure-toast siteassure-toast--<?php echo $stopped ? 'success' : 'critical'; ?>"><?php echo wp_kses( $this->icon( $stopped ? 'check' : 'alert', 17 ), SiteAssure_Utils::icon_allowed_html() ); ?><span><?php echo esc_html( $stopped ? __( 'The plugin was removed from protected monitoring and the assurance baseline was refreshed.', 'site-assurance' ) : __( 'SiteAssure could not stop monitoring that plugin. Refresh the page and confirm that it is inactive or no longer installed.', 'site-assurance' ) ); ?></span></div>
+			<?php
+		}
 
 		?>
 		<?php if ( 'critical' === $mail_runtime['last_status'] ) : ?>
@@ -2364,7 +2481,7 @@ class SiteAssure_Admin {
 		<div class="siteassure-stat-grid siteassure-stat-grid--compact">
 			<?php
 			$this->stat_card( __( 'Tracked forms', 'site-assurance' ), $has_adapter ? $summary['tracked'] : '—', 'neutral', 'form' );
-			$this->stat_card( __( 'Local validation', 'site-assurance' ), $validation_value, $validation_tone, 'scan' );
+			$this->stat_card( __( 'Validation / submission', 'site-assurance' ), $validation_value, $validation_tone, 'scan' );
 			$this->stat_card( __( 'Notification handoff', 'site-assurance' ), $notification_value, $notification_tone, 'mail' );
 			$this->stat_card( __( 'Frontend presence', 'site-assurance' ), $presence_value, $presence_tone, 'pages' );
 			$this->stat_card( __( 'Challenge protection', 'site-assurance' ), $challenge_value, $challenge_tone, 'shield' );
@@ -2382,28 +2499,47 @@ class SiteAssure_Admin {
 				: ( 'complete' === $discovery_status
 					? sprintf( /* translators: %1$s: discovery mode label, %2$d: checked URL count, %3$d: rendered placement count. */ __( '%1$s last checked %2$d URLs and found %3$d rendered form placements.', 'site-assurance' ), $discovery_label, absint( $location_discovery['total'] ), absint( $location_discovery['found'] ) )
 					: __( 'Rendered-page discovery has not run yet.', 'site-assurance' ) );
+			$discovery_badge  = 'running' === $discovery_status ? __( 'Scanning', 'site-assurance' ) : ( 'complete' === $discovery_status ? __( 'Complete', 'site-assurance' ) : __( 'Not run', 'site-assurance' ) );
+			$discovery_summary = 'running' === $discovery_status
+				? sprintf( /* translators: %s: smart or full discovery label. */ __( '%s in progress', 'site-assurance' ), $discovery_label )
+				: ( 'complete' === $discovery_status ? sprintf( /* translators: %s: smart or full discovery label. */ __( '%s complete', 'site-assurance' ), $discovery_label ) : __( 'Discovery has not run yet', 'site-assurance' ) );
+			$discovery_detail = $discovery_text;
+			if ( 'complete' === $discovery_status && ! empty( $location_discovery['completed_at'] ) ) {
+				$completed_mysql  = get_date_from_gmt( gmdate( 'Y-m-d H:i:s', absint( $location_discovery['completed_at'] ) ) );
+				$discovery_detail = sprintf( /* translators: %s: human-readable elapsed time. */ __( 'Last checked %s.', 'site-assurance' ), SiteAssure_Utils::format_date( $completed_mysql ) );
+			}
+			$checked_urls = 'running' === $discovery_status ? absint( $location_discovery['processed'] ) : absint( $location_discovery['total'] );
 			?>
-			<section class="siteassure-card siteassure-form-location-discovery"
+			<section class="siteassure-card siteassure-form-location-discovery siteassure-form-location-discovery--forms"
 				data-siteassure-form-location-discovery
 				data-status="<?php echo esc_attr( $discovery_status ); ?>"
 				data-mode="<?php echo esc_attr( $discovery_mode ); ?>"
 				data-auto-start="<?php echo esc_attr( ! get_option( 'siteassure_form_frontend_initial_discovery_v1', 0 ) ? '1' : '0' ); ?>">
-				<div class="siteassure-form-location-discovery__content">
-					<div class="siteassure-form-icon"><?php echo wp_kses( $this->icon( 'pages', 20 ), SiteAssure_Utils::icon_allowed_html() ); ?></div>
-					<div>
-						<span class="siteassure-eyebrow"><?php esc_html_e( 'Form Discovery', 'site-assurance' ); ?></span>
-						<h2><?php esc_html_e( 'Find forms in rendered pages', 'site-assurance' ); ?></h2>
-						<p><?php esc_html_e( 'Smart discovery checks every page, important site URLs, and a representative sample from posts, products, and other public content types. It reads server-rendered HTML. Forms that load only after an interaction may need a custom page URL and a cloud popup trigger.', 'site-assurance' ); ?></p>
+				<header class="siteassure-form-location-discovery__header">
+					<div class="siteassure-form-location-discovery__content">
+						<div class="siteassure-form-icon"><?php echo wp_kses( $this->icon( 'pages', 20 ), SiteAssure_Utils::icon_allowed_html() ); ?></div>
+						<div>
+							<span class="siteassure-eyebrow"><?php esc_html_e( 'Form Discovery', 'site-assurance' ); ?></span>
+							<h2><?php esc_html_e( 'Find forms in rendered pages', 'site-assurance' ); ?></h2>
+							<p><?php esc_html_e( 'Smart discovery checks important pages and a representative sample of public content to locate supported forms and keep their test locations current.', 'site-assurance' ); ?></p>
+						</div>
+					</div>
+					<span class="siteassure-form-location-discovery__badge siteassure-form-location-discovery__badge--<?php echo esc_attr( $discovery_status ); ?>" data-form-location-status-label><?php echo esc_html( $discovery_badge ); ?></span>
+				</header>
+				<div class="siteassure-form-location-discovery__status-panel">
+					<div class="siteassure-form-location-discovery__status">
+						<div class="siteassure-form-location-discovery__status-heading"><strong data-form-location-summary><?php echo esc_html( $discovery_summary ); ?></strong><span data-form-location-message><?php echo esc_html( $discovery_detail ); ?></span></div>
+						<div class="siteassure-form-location-discovery__progress" aria-hidden="true"><span style="width: <?php echo esc_attr( absint( $location_discovery['percent'] ) ); ?>%" data-form-location-progress></span></div>
+						<small data-form-location-error hidden></small>
+					</div>
+					<div class="siteassure-form-location-discovery__metrics">
+						<div><span><?php esc_html_e( 'URLs checked', 'site-assurance' ); ?></span><strong data-form-location-checked><?php echo esc_html( $checked_urls ); ?></strong></div>
+						<div><span><?php esc_html_e( 'Placements found', 'site-assurance' ); ?></span><strong data-form-location-found><?php echo esc_html( absint( $location_discovery['found'] ) ); ?></strong></div>
 					</div>
 				</div>
-				<div class="siteassure-form-location-discovery__status">
-					<div class="siteassure-form-location-discovery__progress" aria-hidden="true"><span style="width: <?php echo esc_attr( absint( $location_discovery['percent'] ) ); ?>%" data-form-location-progress></span></div>
-					<p data-form-location-message><?php echo esc_html( $discovery_text ); ?></p>
-					<small data-form-location-error hidden></small>
-				</div>
 				<div class="siteassure-form-location-discovery__actions">
-					<button type="button" class="siteassure-button siteassure-button--secondary" data-refresh-form-locations data-discovery-mode="smart"><?php esc_html_e( 'Refresh form locations', 'site-assurance' ); ?></button>
 					<button type="button" class="siteassure-text-button" data-full-form-location-scan data-discovery-mode="full"><?php esc_html_e( 'Scan every frontend URL', 'site-assurance' ); ?></button>
+					<button type="button" class="siteassure-button siteassure-button--secondary" data-refresh-form-locations data-discovery-mode="smart"><?php esc_html_e( 'Refresh form locations', 'site-assurance' ); ?></button>
 				</div>
 			</section>
 		<?php endif; ?>
@@ -2417,7 +2553,7 @@ class SiteAssure_Admin {
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="siteassure-form-tracking-form">
 					<input type="hidden" name="action" value="siteassure_save_form_tracking">
 					<?php wp_nonce_field( 'siteassure_save_form_tracking' ); ?>
-					<div class="siteassure-form-tracking-intro"><div><strong><?php esc_html_e( 'Available forms', 'site-assurance' ); ?></strong><span><?php esc_html_e( 'Only forms selected for monitoring are listed below. Opt-in-only forms remain available for visibility and real-activity monitoring, but controlled transaction tests are disabled. Open the complete inventory to add or remove forms and review where each form was discovered.', 'site-assurance' ); ?></span></div><div class="siteassure-form-tracking-intro__actions"><button type="button" class="siteassure-button siteassure-button--secondary" data-open-form-picker><?php esc_html_e( 'Choose forms to monitor', 'site-assurance' ); ?></button></div></div>
+					<div class="siteassure-form-tracking-intro"><div class="siteassure-form-tracking-intro__actions"><button type="button" class="siteassure-button siteassure-button--secondary" data-open-form-picker><?php esc_html_e( 'Choose forms to monitor', 'site-assurance' ); ?></button></div></div>
 					<div class="siteassure-form-global-settings">
 						<label class="siteassure-form-inactivity-field"><span><?php esc_html_e( 'Default no-submission alert', 'site-assurance' ); ?></span><select name="form_inactivity_days_global"><?php foreach ( array( 0 => __( 'Disabled', 'site-assurance' ), 3 => __( 'After 3 days (busy sites)', 'site-assurance' ), 7 => __( 'After 7 days', 'site-assurance' ), 14 => __( 'After 14 days', 'site-assurance' ), 30 => __( 'After 30 days', 'site-assurance' ) ) as $days => $label ) : ?><option value="<?php echo esc_attr( $days ); ?>" <?php selected( absint( isset( $settings['form_inactivity_days_global'] ) ? $settings['form_inactivity_days_global'] : 7 ), $days ); ?>><?php echo esc_html( $label ); ?></option><?php endforeach; ?></select><small><?php esc_html_e( 'Used by tracked forms unless an individual form override is selected below. Use 3 days for consistently busy lead forms; 7 days remains the safer default for most sites. Monitoring begins only after the first successful real submission.', 'site-assurance' ); ?></small></label>
 					</div>
@@ -2453,33 +2589,48 @@ class SiteAssure_Admin {
 						<div class="siteassure-section-heading siteassure-section-heading--compact"><div><h2><?php echo esc_html( $group['name'] ); ?></h2><p><?php echo esc_html( $provider_check_text ); ?></p></div><span class="siteassure-badge siteassure-badge--<?php echo esc_attr( $provider_badge_status ); ?>"><?php echo esc_html( $provider_badge_text ); ?></span></div>
 
 							<div class="siteassure-form-audit-list siteassure-form-health-list">
-								<div class="siteassure-form-audit-list__head"><span><?php esc_html_e( 'Form', 'site-assurance' ); ?></span><span><?php esc_html_e( 'Local validation-only check', 'site-assurance' ); ?></span><span><?php esc_html_e( 'Notification handoff', 'site-assurance' ); ?></span><span><?php esc_html_e( 'Frontend presence', 'site-assurance' ); ?></span><span><?php esc_html_e( 'Real activity', 'site-assurance' ); ?></span><span><?php esc_html_e( 'Overall', 'site-assurance' ); ?></span></div>
+								<div class="siteassure-form-audit-list__head"><span><?php esc_html_e( 'Form', 'site-assurance' ); ?></span><span><?php esc_html_e( 'Validation / submission', 'site-assurance' ); ?></span><span><?php esc_html_e( 'Notification handoff', 'site-assurance' ); ?></span><span><?php esc_html_e( 'Frontend presence', 'site-assurance' ); ?></span><span><?php esc_html_e( 'Real activity', 'site-assurance' ); ?></span><span><?php esc_html_e( 'Overall', 'site-assurance' ); ?></span></div>
 								<?php foreach ( $provider_forms as $form ) : ?>
 									<?php
 									$runtime             = isset( $form['runtime'] ) && is_array( $form['runtime'] ) ? $form['runtime'] : array();
-									$validation_status   = $has_validation && isset( $runtime['validation_status'] ) && in_array( $runtime['validation_status'], array( 'pass', 'limited', 'warning', 'critical' ), true ) ? $runtime['validation_status'] : 'info';
-									$notification_status = $has_notification && isset( $runtime['notification_status'] ) && in_array( $runtime['notification_status'], array( 'pass', 'warning', 'critical' ), true ) ? $runtime['notification_status'] : 'info';
+									$cloud_transaction_supported = ! empty( $form['transaction_supported'] );
+									$cloud_submission    = $this->form_auditor->get_cloud_transaction_signal( $runtime, 'submission' );
+									$cloud_handoff       = $this->form_auditor->get_cloud_transaction_signal( $runtime, 'handoff' );
+									$validation_status   = $has_validation && isset( $runtime['validation_status'] ) && in_array( $runtime['validation_status'], array( 'pass', 'limited', 'warning', 'critical' ), true ) ? $runtime['validation_status'] : ( $cloud_transaction_supported && ! empty( $cloud_submission['available'] ) ? $cloud_submission['status'] : 'info' );
+									$notification_status = $has_notification && isset( $runtime['notification_status'] ) && in_array( $runtime['notification_status'], array( 'pass', 'warning', 'critical' ), true ) ? $runtime['notification_status'] : ( $cloud_transaction_supported && ! empty( $cloud_handoff['available'] ) ? $cloud_handoff['status'] : 'info' );
 									$presence_status     = isset( $runtime['presence_status'] ) && in_array( $runtime['presence_status'], array( 'pass', 'warning', 'critical' ), true ) ? $runtime['presence_status'] : 'info';
 									$overall_status    = isset( $form['operational_health'] ) && in_array( $form['operational_health'], array( 'pass', 'warning', 'critical' ), true ) ? $form['operational_health'] : 'info';
+									foreach ( array( $validation_status, $notification_status ) as $effective_status ) {
+										if ( 'critical' === $effective_status ) {
+											$overall_status = 'critical';
+										} elseif ( 'warning' === $effective_status && 'critical' !== $overall_status ) {
+											$overall_status = 'warning';
+										}
+									}
 									$overall_inactive  = ! empty( $form['tracked'] ) && isset( $form['inactivity']['status'] ) && 'warning' === $form['inactivity']['status'] && 'critical' !== $overall_status;
 									$overall_label     = $overall_inactive ? __( 'Inactive', 'site-assurance' ) : SiteAssure_Utils::status_label( $overall_status );
 									$last_real_status  = ! empty( $runtime['last_status'] ) ? sanitize_key( $runtime['last_status'] ) : '';
 									$last_real_label   = $last_real_status ? ucwords( str_replace( '_', ' ', $last_real_status ) ) : __( 'No submissions observed', 'site-assurance' );
 									$inactivity_override = $this->form_auditor->get_inactivity_override( $form['key'] );
 									$monitoring_scope_label = ! empty( $form['monitoring_scope'] ) ? sanitize_text_field( $form['monitoring_scope'] ) : __( 'Visibility and activity only.', 'site-assurance' );
-									$cloud_transaction_supported = ! empty( $form['transaction_supported'] );
-									$validation_label = $is_formidable
-										? __( 'Not applicable', 'site-assurance' )
-										: ( $has_validation ? SiteAssure_Utils::status_label( $validation_status ) : ( $cloud_transaction_supported ? __( 'Cloud test available', 'site-assurance' ) : __( 'Not checked locally', 'site-assurance' ) ) );
-									$validation_detail = $is_formidable
-										? __( 'Covered by cloud test', 'site-assurance' )
-										: ( $has_validation && ! empty( $runtime['last_validation_check_at'] ) ? SiteAssure_Utils::format_date( $runtime['last_validation_check_at'] ) : ( $cloud_transaction_supported ? __( 'Available in controlled cloud test', 'site-assurance' ) : __( 'No separate local check', 'site-assurance' ) ) );
-									$notification_label = $is_formidable
-										? __( 'Passive monitoring', 'site-assurance' )
-										: ( $has_notification ? SiteAssure_Utils::status_label( $notification_status ) : ( $cloud_transaction_supported ? __( 'Cloud test available', 'site-assurance' ) : __( 'Not checked locally', 'site-assurance' ) ) );
-									$notification_detail = $is_formidable
-										? __( 'Real submissions + cloud tests', 'site-assurance' )
-										: ( $has_notification && ! empty( $runtime['last_notification_check_at'] ) ? SiteAssure_Utils::format_date( $runtime['last_notification_check_at'] ) : ( $cloud_transaction_supported ? __( 'Cloud test verifies mail handoff', 'site-assurance' ) : __( 'No separate local check', 'site-assurance' ) ) );
+									$validation_label = $has_validation
+										? SiteAssure_Utils::status_label( $validation_status )
+										: ( $cloud_transaction_supported && ! empty( $cloud_submission['available'] ) ? SiteAssure_Utils::status_label( $validation_status ) : ( $is_formidable ? __( 'Not tested yet', 'site-assurance' ) : ( $cloud_transaction_supported ? __( 'Cloud test available', 'site-assurance' ) : __( 'Not checked locally', 'site-assurance' ) ) ) );
+									$validation_detail = $has_validation && ! empty( $runtime['last_validation_check_at'] )
+										? SiteAssure_Utils::format_date( $runtime['last_validation_check_at'] )
+										: ( $cloud_transaction_supported && ! empty( $cloud_submission['available'] ) ? $cloud_submission['detail'] : ( $cloud_transaction_supported ? __( 'Available in controlled cloud test', 'site-assurance' ) : __( 'No separate local check', 'site-assurance' ) ) );
+									$notification_label = $has_notification
+										? SiteAssure_Utils::status_label( $notification_status )
+										: ( $cloud_transaction_supported && ! empty( $cloud_handoff['available'] ) ? SiteAssure_Utils::status_label( $notification_status ) : ( $is_formidable ? __( 'Passive monitoring', 'site-assurance' ) : ( $cloud_transaction_supported ? __( 'Cloud test available', 'site-assurance' ) : __( 'Not checked locally', 'site-assurance' ) ) ) );
+									$notification_detail = $has_notification && ! empty( $runtime['last_notification_check_at'] )
+										? SiteAssure_Utils::format_date( $runtime['last_notification_check_at'] )
+										: ( $cloud_transaction_supported && ! empty( $cloud_handoff['available'] ) ? $cloud_handoff['detail'] : ( $is_formidable ? __( 'Real submissions + cloud tests', 'site-assurance' ) : ( $cloud_transaction_supported ? __( 'Cloud test verifies mail handoff', 'site-assurance' ) : __( 'No separate local check', 'site-assurance' ) ) ) );
+									$validation_signal_title = $has_validation ? __( 'Local validation-only check', 'site-assurance' ) : __( 'Controlled cloud submission', 'site-assurance' );
+									$validation_signal_message = $has_validation && ! empty( $runtime['validation_message'] ) ? $runtime['validation_message'] : ( $cloud_transaction_supported && ! empty( $cloud_submission['available'] ) ? $cloud_submission['message'] : __( 'No controlled cloud submission result is available yet.', 'site-assurance' ) );
+									$notification_signal_message = $has_notification && ! empty( $runtime['notification_message'] ) ? $runtime['notification_message'] : ( $cloud_transaction_supported && ! empty( $cloud_handoff['available'] ) ? $cloud_handoff['message'] : __( 'No controlled cloud notification result is available yet.', 'site-assurance' ) );
+									$notification_signal_detail = $has_notification
+										? ( ! empty( $runtime['notification_count'] ) ? sprintf( /* translators: %d: notification count. */ _n( '%d notification prepared', '%d notifications prepared', absint( $runtime['notification_count'] ), 'site-assurance' ), absint( $runtime['notification_count'] ) ) : __( 'No test message delivered', 'site-assurance' ) )
+										: ( $cloud_transaction_supported && ! empty( $cloud_handoff['available'] ) ? $cloud_handoff['detail'] : __( 'Cloud test not run yet', 'site-assurance' ) );
 									$configuration_issues = array_values(
 										array_filter(
 											isset( $form['issues'] ) && is_array( $form['issues'] ) ? $form['issues'] : array(),
@@ -2498,7 +2649,7 @@ class SiteAssure_Admin {
 											<span class="siteassure-form-signal siteassure-form-signal--<?php echo esc_attr( $notification_status ); ?>"><span class="siteassure-badge siteassure-badge--<?php echo esc_attr( $notification_status ); ?>"><?php echo esc_html( $notification_label ); ?></span><small><?php echo esc_html( $notification_detail ); ?></small></span>
 											<span class="siteassure-form-signal siteassure-form-signal--<?php echo esc_attr( $presence_status ); ?>"><span class="siteassure-badge siteassure-badge--<?php echo esc_attr( $presence_status ); ?>"><?php echo esc_html( ! empty( $runtime['presence_failure_kind'] ) && empty( $runtime['presence_cloud_authority'] ) ? __( 'Unverified', 'site-assurance' ) : SiteAssure_Utils::status_label( $presence_status ) ); ?></span><small><?php echo esc_html( ! empty( $runtime['last_presence_check_at'] ) ? SiteAssure_Utils::format_date( $runtime['last_presence_check_at'] ) : $form['placement_label'] ); ?></small></span>
 											<span><strong><?php echo esc_html( $last_real_label ); ?></strong><small><?php echo esc_html( ! empty( $runtime['last_submission_at'] ) ? SiteAssure_Utils::format_date( $runtime['last_submission_at'] ) : __( 'Watching future submissions', 'site-assurance' ) ); ?></small></span>
-											<span><?php if ( empty( $form['tracked'] ) ) : ?><span class="siteassure-badge siteassure-badge--info"><?php esc_html_e( 'Not monitored', 'site-assurance' ); ?></span><small><?php esc_html_e( 'Inventory only', 'site-assurance' ); ?></small><?php else : ?><span class="siteassure-badge siteassure-badge--<?php echo esc_attr( $overall_status ); ?>"><?php echo esc_html( $overall_label ); ?></span><small><?php echo esc_html( $overall_inactive ? __( 'No submissions within the configured period', 'site-assurance' ) : ( 'pass' === $overall_status ? __( 'No current local issues', 'site-assurance' ) : __( 'Open for details', 'site-assurance' ) ) ); ?></small><?php endif; ?></span>
+											<span><?php if ( empty( $form['tracked'] ) ) : ?><span class="siteassure-badge siteassure-badge--info"><?php esc_html_e( 'Not monitored', 'site-assurance' ); ?></span><small><?php esc_html_e( 'Inventory only', 'site-assurance' ); ?></small><?php else : ?><span class="siteassure-badge siteassure-badge--<?php echo esc_attr( $overall_status ); ?>"><?php echo esc_html( $overall_label ); ?></span><small><?php echo esc_html( $overall_inactive ? __( 'No submissions within the configured period', 'site-assurance' ) : ( 'pass' === $overall_status ? __( 'No current issues', 'site-assurance' ) : __( 'Open for details', 'site-assurance' ) ) ); ?></small><?php endif; ?></span>
 										</summary>
 										<div class="siteassure-form-audit-row__details">
 											<?php if ( empty( $form['tracked'] ) ) : ?>
@@ -2507,8 +2658,8 @@ class SiteAssure_Admin {
 											<?php if ( array_key_exists( 'transaction_supported', $form ) && empty( $form['transaction_supported'] ) ) : ?><div class="siteassure-inline-info"><span><strong><?php echo esc_html( $monitoring_scope_label ); ?></strong> <?php echo esc_html( ! empty( $form['transaction_reason'] ) ? $form['transaction_reason'] : __( 'Controlled transaction testing is unavailable for this form configuration.', 'site-assurance' ) ); ?></span></div><?php endif; ?>
 											<div class="siteassure-form-config-audit"><h3><?php esc_html_e( 'Configuration audit', 'site-assurance' ); ?></h3><?php if ( ! $configuration_issues ) : ?><div class="siteassure-inline-success"><?php echo wp_kses( $this->icon( 'check', 16 ), SiteAssure_Utils::icon_allowed_html() ); ?><span><?php echo esc_html( sprintf( /* translators: %s: form provider name. */ __( 'No local %s configuration problems were detected.', 'site-assurance' ), $form['provider_name'] ) ); ?></span></div><?php else : ?><?php foreach ( $configuration_issues as $issue ) : ?><div class="siteassure-form-audit-issue"><span class="siteassure-status-dot siteassure-status-dot--<?php echo esc_attr( isset( $issue['severity'] ) ? $issue['severity'] : 'warning' ); ?>"></span><div><strong><?php echo esc_html( isset( $issue['title'] ) ? $issue['title'] : __( 'Configuration review', 'site-assurance' ) ); ?></strong><small><?php echo esc_html( isset( $issue['message'] ) ? $issue['message'] : '' ); ?></small></div></div><?php endforeach; ?><?php endif; ?></div>
 											<div class="siteassure-form-runtime-grid">
-												<div class="siteassure-form-signal siteassure-form-signal--<?php echo esc_attr( $validation_status ); ?>"><span><?php esc_html_e( 'Local validation-only check', 'site-assurance' ); ?></span><strong><?php echo esc_html( isset( $runtime['validation_message'] ) ? $runtime['validation_message'] : __( 'Not checked yet.', 'site-assurance' ) ); ?></strong><?php if ( ! empty( $runtime['validation_diagnostic_source'] ) ) : ?><small><?php echo esc_html( sprintf( /* translators: %s: diagnostic source label. */ __( 'Diagnostic source: %s', 'site-assurance' ), $runtime['validation_diagnostic_source'] ) ); ?></small><?php endif; ?></div>
-													<div class="siteassure-form-signal siteassure-form-signal--<?php echo esc_attr( $notification_status ); ?>"><span><?php esc_html_e( 'Notification handoff', 'site-assurance' ); ?></span><strong><?php echo esc_html( isset( $runtime['notification_message'] ) ? $runtime['notification_message'] : __( 'Not checked yet.', 'site-assurance' ) ); ?></strong><small><?php echo esc_html( ! empty( $runtime['notification_count'] ) ? sprintf( /* translators: %d: notification count. */ _n( '%d notification prepared', '%d notifications prepared', absint( $runtime['notification_count'] ), 'site-assurance' ), absint( $runtime['notification_count'] ) ) : __( 'No test message delivered', 'site-assurance' ) ); ?></small></div>
+														<div class="siteassure-form-signal siteassure-form-signal--<?php echo esc_attr( $validation_status ); ?>"><span><?php echo esc_html( $validation_signal_title ); ?></span><strong><?php echo esc_html( $validation_signal_message ); ?></strong><?php if ( $has_validation && ! empty( $runtime['validation_diagnostic_source'] ) ) : ?><small><?php echo esc_html( sprintf( /* translators: %s: diagnostic source label. */ __( 'Diagnostic source: %s', 'site-assurance' ), $runtime['validation_diagnostic_source'] ) ); ?></small><?php elseif ( ! $has_validation && ! empty( $cloud_submission['available'] ) ) : ?><small><?php echo esc_html( $cloud_submission['detail'] ); ?></small><?php endif; ?></div>
+															<div class="siteassure-form-signal siteassure-form-signal--<?php echo esc_attr( $notification_status ); ?>"><span><?php esc_html_e( 'Notification handoff', 'site-assurance' ); ?></span><strong><?php echo esc_html( $notification_signal_message ); ?></strong><small><?php echo esc_html( $notification_signal_detail ); ?></small></div>
 													<div class="siteassure-form-signal siteassure-form-signal--<?php echo esc_attr( $presence_status ); ?>"><span><?php esc_html_e( 'Frontend presence', 'site-assurance' ); ?></span><strong><?php echo esc_html( isset( $runtime['presence_message'] ) ? $runtime['presence_message'] : __( 'Not checked yet.', 'site-assurance' ) ); ?></strong><?php if ( ! empty( $runtime['presence_url'] ) ) : ?><a href="<?php echo esc_url( $runtime['presence_url'] ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'Open checked page', 'site-assurance' ); ?> <?php echo wp_kses( $this->icon( 'external', 13 ), SiteAssure_Utils::icon_allowed_html() ); ?></a><?php endif; ?></div>
 													<div><span><?php esc_html_e( 'Challenge protection', 'site-assurance' ); ?></span><strong><?php echo esc_html( isset( $form['challenge']['label'] ) ? $form['challenge']['label'] : __( 'None detected', 'site-assurance' ) ); ?></strong><small><?php echo esc_html( isset( $runtime['challenge_frontend_message'] ) ? $runtime['challenge_frontend_message'] : ( isset( $form['challenge']['message'] ) ? $form['challenge']['message'] : __( 'Not checked yet.', 'site-assurance' ) ) ); ?></small></div>
 													<div><span><?php esc_html_e( 'Last successful real submission', 'site-assurance' ); ?></span><strong><?php echo esc_html( SiteAssure_Utils::format_date( isset( $runtime['last_success_at'] ) ? $runtime['last_success_at'] : '' ) ); ?></strong></div>
@@ -3650,9 +3801,36 @@ class SiteAssure_Admin {
 		$severity   = $open ? $incident['severity'] : 'pass';
 		$triggers   = ! empty( $incident['context']['possible_triggers'] ) && is_array( $incident['context']['possible_triggers'] ) ? $incident['context']['possible_triggers'] : array();
 		$event_date = $open ? $incident['opened_at'] : ( ! empty( $incident['resolved_at'] ) ? $incident['resolved_at'] : $incident['updated_at'] );
+		$stoppable_plugins = $open ? $this->stoppable_incident_plugins( $incident ) : array();
 		?>
-		<div class="siteassure-incident-row"><span class="siteassure-status-icon siteassure-status-icon--<?php echo esc_attr( $severity ); ?>"><?php echo wp_kses( $this->status_icon( $severity ), SiteAssure_Utils::icon_allowed_html() ); ?></span><div><div class="siteassure-incident-row__title"><strong><?php echo esc_html( $incident['title'] ); ?></strong><span class="siteassure-badge siteassure-badge--<?php echo esc_attr( $severity ); ?>"><?php echo esc_html( $open ? __( 'Open', 'site-assurance' ) : __( 'Recovered', 'site-assurance' ) ); ?></span></div><p><?php echo esc_html( $incident['summary'] ); ?></p><?php if ( $triggers ) : ?><small><?php echo esc_html( sprintf( /* translators: %s: preceding activity event title. */ __( 'Possible preceding change: %s', 'site-assurance' ), $triggers[0]['title'] ) ); ?></small><?php endif; ?><time><?php echo esc_html( SiteAssure_Utils::format_date( $event_date ) ); ?></time></div></div>
+		<div class="siteassure-incident-row"><span class="siteassure-status-icon siteassure-status-icon--<?php echo esc_attr( $severity ); ?>"><?php echo wp_kses( $this->status_icon( $severity ), SiteAssure_Utils::icon_allowed_html() ); ?></span><div><div class="siteassure-incident-row__title"><strong><?php echo esc_html( $incident['title'] ); ?></strong><span class="siteassure-badge siteassure-badge--<?php echo esc_attr( $severity ); ?>"><?php echo esc_html( $open ? __( 'Open', 'site-assurance' ) : __( 'Recovered', 'site-assurance' ) ); ?></span></div><p><?php echo esc_html( $incident['summary'] ); ?></p><?php if ( $triggers ) : ?><small><?php echo esc_html( sprintf( /* translators: %s: preceding activity event title. */ __( 'Possible preceding change: %s', 'site-assurance' ), $triggers[0]['title'] ) ); ?></small><?php endif; ?><time><?php echo esc_html( SiteAssure_Utils::format_date( $event_date ) ); ?></time><?php if ( $stoppable_plugins ) : ?><div class="siteassure-incident-row__actions"><?php foreach ( $stoppable_plugins as $plugin => $name ) : ?><form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" onsubmit="return window.confirm('<?php echo esc_js( sprintf( /* translators: %s: plugin name. */ __( 'Stop monitoring %s? The plugin itself will not be changed.', 'site-assurance' ), $name ) ); ?>');"><input type="hidden" name="action" value="siteassure_stop_monitoring_plugin"><input type="hidden" name="plugin_file" value="<?php echo esc_attr( $plugin ); ?>"><?php wp_nonce_field( 'siteassure_stop_monitoring_plugin' ); ?><button type="submit" class="siteassure-text-button siteassure-text-button--danger"><?php echo esc_html( sprintf( /* translators: %s: plugin name. */ __( 'Stop monitoring %s', 'site-assurance' ), $name ) ); ?></button></form><?php endforeach; ?></div><?php endif; ?></div></div>
 		<?php
+	}
+
+	/** Return inactive or unavailable protected plugins represented by an incident. */
+	private function stoppable_incident_plugins( $incident ) {
+		$details = ! empty( $incident['context']['details'] ) && is_array( $incident['context']['details'] ) ? $incident['context']['details'] : array();
+		$result  = ! empty( $details['result'] ) && is_array( $details['result'] ) ? $details['result'] : array();
+		$files   = array();
+		if ( ! empty( $result['plugin'] ) ) {
+			$files[ sanitize_text_field( $result['plugin'] ) ] = ! empty( $result['title'] ) ? sanitize_text_field( $result['title'] ) : $this->capabilities->plugin_name( $result['plugin'] );
+		}
+		if ( ! empty( $result['capability']['required_plugins'] ) && is_array( $result['capability']['required_plugins'] ) ) {
+			foreach ( $result['capability']['required_plugins'] as $plugin => $name ) {
+				$files[ sanitize_text_field( $plugin ) ] = sanitize_text_field( $name );
+			}
+		}
+		$settings  = SiteAssure_Utils::get_settings();
+		$protected = array_fill_keys( (array) $settings['protected_plugins'], true );
+		$active    = array();
+		foreach ( $this->capabilities->get_plugin_inventory() as $plugin ) {
+			if ( ! empty( $plugin['file'] ) && ! empty( $plugin['active'] ) ) {
+				$active[ $plugin['file'] ] = true;
+			}
+		}
+		return array_filter( $files, static function ( $name, $plugin ) use ( $protected, $active ) {
+			return isset( $protected[ $plugin ] ) && ! isset( $active[ $plugin ] );
+		}, ARRAY_FILTER_USE_BOTH );
 	}
 
 	/**
@@ -4412,7 +4590,7 @@ class SiteAssure_Admin {
 							<?php if ( ! $transaction_supported ) : ?><small><?php esc_html_e( 'Visibility and activity only', 'site-assurance' ); ?></small><?php endif; ?>
 							<?php if ( $placements ) : ?><span class="siteassure-form-picker__placement-summary"><?php echo esc_html( sprintf( /* translators: %d: page count. */ _n( 'Found on %d page', 'Found on %d pages', count( $placements ), 'site-assurance' ), count( $placements ) ) ); ?></span><span class="siteassure-form-picker__placements"><?php foreach ( array_slice( $placements, 0, 3 ) as $placement ) : ?><a href="<?php echo esc_url( $placement['url'] ); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html( $placement['title'] ?: $placement['url'] ); ?></a><?php endforeach; ?></span><?php endif; ?>
 							</span><span class="siteassure-badge siteassure-badge--pass" <?php echo in_array( $key, $selected, true ) ? '' : 'hidden'; ?>><?php esc_html_e( 'Tracked', 'site-assurance' ); ?></span></label>
-							<div class="siteassure-form-picker__location"><label><span><?php esc_html_e( 'Cloud test page', 'site-assurance' ); ?></span><select name="form_monitor_urls[<?php echo esc_attr( $key ); ?>]"><option value=""><?php esc_html_e( 'Choose automatically', 'site-assurance' ); ?></option><?php foreach ( $placements as $placement ) : ?><option value="<?php echo esc_attr( $placement['url'] ); ?>" <?php selected( $preferred, $placement['url'] ); ?>><?php echo esc_html( ( $placement['title'] ?: __( 'Page', 'site-assurance' ) ) . ' — ' . $placement['url'] ); ?></option><?php endforeach; ?></select></label><label><span><?php esc_html_e( 'Custom page URL (optional)', 'site-assurance' ); ?></span><input type="url" name="form_monitor_custom_urls[<?php echo esc_attr( $key ); ?>]" value="<?php echo esc_attr( $preferred && ! in_array( $preferred, $urls, true ) ? $preferred : '' ); ?>" placeholder="<?php echo esc_attr( home_url( '/contact/' ) ); ?>"></label><small><?php esc_html_e( 'A custom URL overrides the page selection. Cloud tests cover this location; other placements remain listed for review. Popup triggers can be configured in the cloud form settings.', 'site-assurance' ); ?></small></div>
+							<div class="siteassure-form-picker__location"><label><span><?php esc_html_e( 'Cloud test page', 'site-assurance' ); ?></span><select name="form_monitor_urls[<?php echo esc_attr( $key ); ?>]"><option value=""><?php esc_html_e( 'Choose automatically', 'site-assurance' ); ?></option><?php foreach ( $placements as $placement ) : ?><option value="<?php echo esc_attr( $placement['url'] ); ?>" <?php selected( $preferred, $placement['url'] ); ?>><?php echo esc_html( ( $placement['title'] ?: __( 'Page', 'site-assurance' ) ) . ' — ' . $placement['url'] ); ?></option><?php endforeach; ?></select></label><label><span><?php esc_html_e( 'Custom page URL (optional)', 'site-assurance' ); ?></span><input type="url" name="form_monitor_custom_urls[<?php echo esc_attr( $key ); ?>]" value="<?php echo esc_attr( $preferred && ! in_array( $preferred, $urls, true ) ? $preferred : '' ); ?>" placeholder="<?php echo esc_attr( home_url( '/contact/' ) ); ?>"></label></div>
 						</div>
 					<?php endforeach; ?>
 					</div></section>

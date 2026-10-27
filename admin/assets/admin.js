@@ -587,6 +587,11 @@
     const message = panel.querySelector('[data-form-location-message]');
     const error = panel.querySelector('[data-form-location-error]');
     const progress = panel.querySelector('[data-form-location-progress]');
+    const statusLabel = panel.querySelector('[data-form-location-status-label]');
+    const summary = panel.querySelector('[data-form-location-summary]');
+    const checked = panel.querySelector('[data-form-location-checked]');
+    const found = panel.querySelector('[data-form-location-found]');
+    const isFormsCard = panel.classList.contains('siteassure-form-location-discovery--forms');
     let active = false;
 
     const setDiscoveryControlsDisabled = (disabled) => {
@@ -618,8 +623,34 @@
     };
 
     const update = (state) => {
-        panel.dataset.status = state.status || 'running';
-        if (message) message.textContent = state.message || '';
+        const status = state.status || 'running';
+        const modeLabel = state.mode === 'full'
+            ? (labels.fullLabel || 'Full discovery')
+            : (labels.smartLabel || 'Smart discovery');
+        panel.dataset.status = status;
+        if (isFormsCard) {
+            const statusText = status === 'complete'
+                ? (labels.statusComplete || 'Complete')
+                : (status === 'running' ? (labels.statusScanning || 'Scanning') : (labels.statusIdle || 'Not run'));
+            if (statusLabel) {
+                statusLabel.textContent = statusText;
+                statusLabel.classList.remove('siteassure-form-location-discovery__badge--complete', 'siteassure-form-location-discovery__badge--running', 'siteassure-form-location-discovery__badge--idle');
+                statusLabel.classList.add(`siteassure-form-location-discovery__badge--${status}`);
+            }
+            if (summary) {
+                const template = status === 'complete'
+                    ? (labels.summaryComplete || '%s complete')
+                    : (status === 'running' ? (labels.summaryRunning || '%s in progress') : (labels.idleDetail || 'Discovery has not run yet.'));
+                summary.textContent = template.replace('%s', modeLabel);
+            }
+            if (message) message.textContent = status === 'complete'
+                ? (labels.lastCheckedNow || 'Last checked just now.')
+                : (state.message || labels.idleDetail || 'Discovery has not run yet.');
+            if (checked) checked.textContent = String(status === 'complete' ? (Number(state.total) || 0) : (Number(state.processed) || 0));
+            if (found) found.textContent = String(Number(state.found) || 0);
+        } else if (message) {
+            message.textContent = state.message || '';
+        }
         if (progress) progress.style.width = `${Math.max(0, Math.min(100, Number(state.percent) || 0))}%`;
         if (error) {
             error.hidden = true;
@@ -688,7 +719,7 @@
 
             await refreshInventory();
             if (heading && panel.dataset.completeHeading) heading.textContent = panel.dataset.completeHeading;
-            if (message) message.textContent = panel.dataset.completeMessage || labels.complete || 'Discovery complete. Forms and their known locations are updated below.';
+            if (!isFormsCard && message) message.textContent = panel.dataset.completeMessage || labels.complete || 'Discovery complete. Forms and their known locations are updated below.';
         } catch (requestError) {
             if (error) {
                 error.hidden = false;
@@ -876,6 +907,50 @@
         '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#039;', '"': '&quot;'
     }[char]));
 
+    const normalizePublicUrl = (value) => {
+        try {
+            const url = new URL(value, window.location.origin);
+            url.hash = '';
+            url.pathname = url.pathname.replace(/\/+$/, '') || '/';
+            return url.toString().replace(/\/$/, '').toLowerCase();
+        } catch (error) {
+            return String(value || '').replace(/\/+$/, '').toLowerCase();
+        }
+    };
+
+    const validatePublicDestination = async (item) => {
+        const urlField = item.querySelector('input[name*="[url]"]');
+        const requestedUrl = String(urlField?.value || '');
+        if (!requestedUrl) return;
+        try {
+            const response = await fetch(requestedUrl, {
+                method: 'HEAD',
+                credentials: 'omit',
+                redirect: 'follow',
+                cache: 'no-store'
+            });
+            if (response.redirected && normalizePublicUrl(response.url) !== normalizePublicUrl(requestedUrl)) {
+                item.remove();
+            }
+        } catch (error) {
+            // A failed public probe is not enough evidence to hide a candidate.
+        }
+    };
+
+    const redirectObserver = 'IntersectionObserver' in window
+        ? new IntersectionObserver((entries, observer) => {
+            entries.forEach((entry) => {
+                if (!entry.isIntersecting) return;
+                observer.unobserve(entry.target);
+                validatePublicDestination(entry.target);
+            });
+        }, { rootMargin: '240px 0px' })
+        : null;
+
+    const observePublicDestination = (item) => {
+        if (redirectObserver && item) redirectObserver.observe(item);
+    };
+
     const addPage = (page) => {
         const key = String(page.url || '').replace(/\/$/, '').toLowerCase();
         if (!key) return false;
@@ -898,6 +973,7 @@
             <span class="siteassure-choice-card__check" aria-hidden="true">✓</span>
             <span class="siteassure-choice-card__body"><strong>${escapeHtml(page.label)}${page.type_label ? ` <small>${escapeHtml(page.type_label)}</small>` : ''}</strong><span>${escapeHtml(page.url)}</span></span>`;
         list.prepend(label);
+        observePublicDestination(label);
         return true;
     };
 
@@ -942,6 +1018,7 @@
         window.clearTimeout(timer);
         timer = window.setTimeout(search, 350);
     });
+    list.querySelectorAll('[data-page-url]').forEach(observePublicDestination);
 })();
 
 
@@ -1026,6 +1103,60 @@
         if (!picker.hidden && event.key === 'Escape') close();
     });
     updateSelectionCount();
+})();
+
+
+(() => {
+    'use strict';
+
+    const config = window.SiteAssureAdmin || {};
+    const pendingScore = document.querySelector('.siteassure-score-ring--scanning');
+    if (!pendingScore || !config.ajaxUrl) return;
+
+    let requestInFlight = false;
+    let attempts = 0;
+    let pollTimer = null;
+    const maximumAttempts = 150;
+    const stopPolling = () => {
+        if (pollTimer) window.clearInterval(pollTimer);
+        pollTimer = null;
+    };
+    const refreshInitialScanStatus = async () => {
+        if (attempts >= maximumAttempts) {
+            stopPolling();
+            return;
+        }
+        if (requestInFlight || document.hidden) return;
+        requestInFlight = true;
+        attempts += 1;
+        const body = new URLSearchParams({
+            action: 'siteassure_initial_scan_status',
+            nonce: config.nonce || ''
+        });
+        try {
+            const response = await fetch(config.ajaxUrl, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                body: body.toString()
+            });
+            const payload = await response.json();
+            if (response.ok && payload?.success && payload.data?.ready) {
+                stopPolling();
+                window.location.reload();
+            }
+        } catch (error) {
+            // The next bounded poll will retry without interrupting the dashboard.
+        } finally {
+            requestInFlight = false;
+        }
+    };
+
+    window.setTimeout(refreshInitialScanStatus, 1500);
+    pollTimer = window.setInterval(refreshInitialScanStatus, 4000);
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refreshInitialScanStatus();
+    });
 })();
 
 

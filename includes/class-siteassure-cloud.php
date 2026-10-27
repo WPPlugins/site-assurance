@@ -2214,31 +2214,25 @@ class SiteAssure_Cloud {
 		}
 	}
 
-	/** Remove an inactive protected plugin by its exact installed basename. */
+	/** Remove an inactive or unavailable protected plugin by its exact saved basename. */
 	private function stop_monitoring_plugin( $payload ) {
 		$plugin = isset( $payload['plugin_file'] ) ? sanitize_text_field( $payload['plugin_file'] ) : '';
 		if ( ! $plugin || $plugin === SITEASSURE_BASENAME || ! preg_match( '~^[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?$~', $plugin ) ) {
 			return new WP_Error( 'cloud_plugin_invalid', __( 'The protected plugin identifier is invalid.', 'site-assurance' ) );
 		}
-		$inventory = $this->capabilities->get_plugin_inventory();
-		$found = null;
-		foreach ( $inventory as $item ) {
-			if ( isset( $item['file'] ) && $item['file'] === $plugin ) { $found = $item; break; }
-		}
-		if ( ! $found || ! empty( $found['active'] ) ) {
-			return new WP_Error( 'cloud_plugin_active', __( 'Only an installed, inactive plugin can be removed from protection in the cloud app.', 'site-assurance' ) );
-		}
-		$settings = SiteAssure_Utils::get_settings();
-		if ( in_array( $plugin, (array) $settings['protected_plugins'], true ) ) {
-			$settings['protected_plugins'] = array_values( array_diff( (array) $settings['protected_plugins'], array( $plugin ) ) );
-			$settings['protected_capabilities'] = $this->capabilities->build_capabilities_from_selection( $settings['protected_plugins'], (array) $settings['protected_capabilities'] );
-			update_option( 'siteassure_settings', $settings, false );
-			$this->scanner->reconcile_active_incidents_with_current_configuration( $settings );
-		}
+		$removed = $this->capabilities->stop_monitoring_plugin( $plugin );
+		if ( is_wp_error( $removed ) ) return $removed;
+		$settings = $removed['settings'];
+		$this->scanner->reconcile_active_incidents_with_current_configuration( $settings );
 		$scan = $this->scanner->run( 'cloud_command' );
 		if ( is_wp_error( $scan ) ) return $scan;
 		$capabilities = $this->send_capabilities();
-		return is_wp_error( $capabilities ) ? $capabilities : array( 'updated' => true, 'operation' => 'stop_monitoring_plugin', 'plugin_file' => $plugin );
+		return is_wp_error( $capabilities ) ? $capabilities : array(
+			'updated'     => true,
+			'operation'   => 'stop_monitoring_plugin',
+			'plugin_file' => $plugin,
+			'installed'   => ! empty( $removed['installed'] ),
+		);
 	}
 
 	/** Probe exactly one public URL already configured as a monitored page or tracked form. */
@@ -2880,13 +2874,30 @@ class SiteAssure_Cloud {
 			);
 		}
 
+		$settings            = SiteAssure_Utils::get_settings();
+		$protected_inventory = array_values( array_map( static function ( $plugin ) {
+			return array( 'file' => $plugin['file'], 'name' => $plugin['name'], 'active' => (bool) $plugin['active'], 'installed' => true );
+		}, array_filter( $this->capabilities->get_plugin_inventory(), static function ( $plugin ) {
+			return ! empty( $plugin['protected'] );
+		} ) ) );
+		$reported_files       = array_fill_keys( array_map( static function ( $plugin ) { return $plugin['file']; }, $protected_inventory ), true );
+		$required_names       = $this->capabilities->get_required_plugin_files( $settings );
+		foreach ( array_values( array_unique( array_filter( array_map( 'sanitize_text_field', (array) $settings['protected_plugins'] ) ) ) ) as $plugin_file ) {
+			if ( SITEASSURE_BASENAME === $plugin_file || isset( $reported_files[ $plugin_file ] ) ) {
+				continue;
+			}
+			$fallback_name = pathinfo( basename( $plugin_file ), PATHINFO_FILENAME );
+			$protected_inventory[] = array(
+				'file'      => $plugin_file,
+				'name'      => isset( $required_names[ $plugin_file ] ) ? sanitize_text_field( $required_names[ $plugin_file ] ) : ucwords( str_replace( array( '-', '_' ), ' ', $fallback_name ) ),
+				'active'    => false,
+				'installed' => false,
+			);
+		}
+
 		return array(
 			'plugin_version'        => SITEASSURE_VERSION,
-			'protected_plugins'     => array_values( array_map( static function ( $plugin ) {
-				return array( 'file' => $plugin['file'], 'name' => $plugin['name'], 'active' => (bool) $plugin['active'] );
-			}, array_filter( $this->capabilities->get_plugin_inventory(), static function ( $plugin ) {
-				return ! empty( $plugin['protected'] );
-			} ) ) ),
+			'protected_plugins'     => $protected_inventory,
 			'wordpress_version'     => get_bloginfo( 'version' ),
 			'php_version'           => PHP_VERSION,
 				'forms'                 => $forms,
@@ -3222,6 +3233,9 @@ class SiteAssure_Cloud {
 		update_option( self::OPTION_RUNTIME, $runtime, false );
 		if ( isset( $state['monitoring_score'] ) && is_array( $state['monitoring_score'] ) ) {
 			$this->form_auditor->reconcile_cloud_presence( $credentials['monitoring_score'] );
+		}
+		if ( isset( $state['form_transaction_results'] ) && is_array( $state['form_transaction_results'] ) ) {
+			$this->form_auditor->reconcile_cloud_transactions( $state['form_transaction_results'] );
 		}
 	}
 
