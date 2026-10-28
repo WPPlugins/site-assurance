@@ -1963,31 +1963,6 @@ class SiteAssure_Scanner {
 				$checks[] = $this->check( 'wordpress_mail_health', 'forms', 'info', __( 'WordPress mail processing', 'site-assurance' ), __( 'No WordPress mail handoff has been observed since local mail monitoring began.', 'site-assurance' ) );
 			}
 
-			$settings = SiteAssure_Utils::get_settings();
-			if ( ! empty( $settings['weekly_mail_heartbeat'] ) ) {
-				$heartbeat_success = absint( get_option( 'siteassure_last_mail_heartbeat', 0 ) );
-				$heartbeat_failure = absint( get_option( 'siteassure_last_mail_heartbeat_failure', 0 ) );
-				if ( $heartbeat_failure && $heartbeat_failure > $heartbeat_success ) {
-					$checks[] = $this->check(
-						'weekly_mail_heartbeat',
-						'forms',
-						'critical',
-						__( 'Weekly mail heartbeat failed', 'site-assurance' ),
-						__( 'WordPress could not process the latest weekly heartbeat. SiteAssure will retry during the next daily scheduled scan.', 'site-assurance' )
-					);
-				} elseif ( $heartbeat_success ) {
-					$checks[] = $this->check(
-						'weekly_mail_heartbeat',
-						'forms',
-						'pass',
-						__( 'Weekly mail heartbeat accepted', 'site-assurance' ),
-						sprintf( /* translators: %s: formatted heartbeat date and time. */ __( 'WordPress accepted the latest heartbeat %s. Receiving the message confirms delivery for that specific email.', 'site-assurance' ), SiteAssure_Utils::format_date( gmdate( 'Y-m-d H:i:s', $heartbeat_success ) ) )
-					);
-				} else {
-					$checks[] = $this->check( 'weekly_mail_heartbeat', 'forms', 'info', __( 'Weekly mail heartbeat', 'site-assurance' ), __( 'The heartbeat is enabled but has not run yet.', 'site-assurance' ) );
-				}
-			}
-
 			$previous = get_option( 'siteassure_form_baseline', array() );
 			$previous = is_array( $previous ) ? $previous : array();
 			$normalized_previous = array();

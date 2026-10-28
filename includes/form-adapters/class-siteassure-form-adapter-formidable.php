@@ -950,8 +950,18 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 		$options = isset( $field['options'] ) && is_array( $field['options'] ) ? $field['options'] : array();
 		if ( in_array( $type, array( 'select', 'dropdown', 'radio', 'checkbox', 'toggle' ), true ) ) {
 			foreach ( $options as $option ) {
-				if ( is_array( $option ) ) return (string) ( $option['value'] ?? $option['label'] ?? reset( $option ) );
-				if ( is_scalar( $option ) ) return (string) $option;
+				if ( is_array( $option ) ) {
+					if ( ! empty( $option['placeholder'] ) || ! empty( $option['is_placeholder'] ) || ! empty( $option['disabled'] ) || ! empty( $option['is_disabled'] ) || ! empty( $option['data-placeholder'] ) ) {
+						continue;
+					}
+					$value = array_key_exists( 'value', $option ) ? (string) $option['value'] : ( isset( $option['label'] ) ? (string) $option['label'] : (string) reset( $option ) );
+				} elseif ( is_scalar( $option ) ) {
+					$value = (string) $option;
+				} else {
+					continue;
+				}
+				$value = trim( $value );
+				if ( '' !== $value ) return $value;
 			}
 			return '1';
 		}

@@ -564,19 +564,32 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 
 	/** Return the first configured choice value for choice fields. */
 	private function first_transaction_choice( $field ) {
-		foreach ( (array) ( isset( $field['choices'] ) ? $field['choices'] : array() ) as $key => $choice ) {
-			if ( is_array( $choice ) && isset( $choice['value'] ) && '' !== (string) $choice['value'] ) {
-				return (string) $choice['value'];
+		$value = $this->first_usable_choice_value( isset( $field['choices'] ) ? $field['choices'] : array() );
+		return '' !== $value ? $value : '1';
+	}
+
+	/** Return the first enabled, non-placeholder WPForms choice. */
+	private function first_usable_choice_value( $choices ) {
+		foreach ( (array) $choices as $key => $choice ) {
+			if ( is_array( $choice ) ) {
+				if ( ! empty( $choice['placeholder'] ) || ! empty( $choice['is_placeholder'] ) || ! empty( $choice['disabled'] ) || ! empty( $choice['is_disabled'] ) ) {
+					continue;
+				}
+				if ( isset( $choice['status'] ) && in_array( strtolower( (string) $choice['status'] ), array( 'disabled', 'placeholder' ), true ) ) {
+					continue;
+				}
+				$value = array_key_exists( 'value', $choice ) ? (string) $choice['value'] : ( isset( $choice['label'] ) ? (string) $choice['label'] : '' );
+			} elseif ( is_scalar( $choice ) ) {
+				$value = (string) $choice;
+			} else {
+				$value = (string) $key;
 			}
-			if ( is_array( $choice ) && isset( $choice['label'] ) ) {
-				return (string) $choice['label'];
+			$value = trim( $value );
+			if ( '' !== $value ) {
+				return $value;
 			}
-			if ( is_scalar( $choice ) ) {
-				return (string) $choice;
-			}
-			return (string) $key;
 		}
-		return '1';
+		return '';
 	}
 
 	/** Normalize the default WPForms confirmation for browser evidence. */
@@ -806,20 +819,8 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 			return array( 'address1' => '100 Test Street', 'city' => 'Toronto', 'state' => 'ON', 'postal' => 'M5V 2T6', 'country' => 'Canada' );
 		}
 		if ( in_array( $type, array( 'checkbox', 'radio', 'select', 'payment-checkbox', 'payment-multiple', 'payment-select' ), true ) ) {
-			$choices = isset( $field['choices'] ) && is_array( $field['choices'] ) ? $field['choices'] : array();
-			foreach ( $choices as $key => $choice ) {
-				if ( is_array( $choice ) && isset( $choice['value'] ) ) {
-					return (string) $choice['value'];
-				}
-				if ( is_array( $choice ) && isset( $choice['label'] ) ) {
-					return (string) $choice['label'];
-				}
-				if ( is_scalar( $choice ) ) {
-					return (string) $choice;
-				}
-				return (string) $key;
-			}
-			return '1';
+			$value = $this->first_usable_choice_value( isset( $field['choices'] ) ? $field['choices'] : array() );
+			return '' !== $value ? $value : '1';
 		}
 		if ( in_array( $type, array( 'number', 'rating', 'payment-single', 'payment-total' ), true ) ) {
 			return '1';

@@ -1201,6 +1201,11 @@ body[class*="site-assurance"] #wpfooter {
     background: #fffaeb;
 }
 
+.siteassure-inline-notice--info {
+    border-color: var(--sa-info);
+    background: var(--sa-info-soft);
+}
+
 .siteassure-inline-notice strong {
     color: inherit;
     font-size: 13px;

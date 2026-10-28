@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.80
+Stable tag: 0.21.83
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,7 +24,7 @@ SiteAssure monitors WordPress functions that support enquiries and sales. Local 
 * WooCommerce gateway registration, availability and expected-gateway monitoring.
 * Plugin, theme, core, selected settings and user-access change history, with incident timelines and recoveries.
 * Post-update checks and confirmation of update-associated fatal errors or unexpected plugin inactivity.
-* WordPress mail success/failure counters, optional handoff tests and an optional weekly mail heartbeat.
+* WordPress mail success/failure counters, optional handoff tests and an automatic cloud-backed email delivery check when recent form testing has not already verified delivery.
 * Optional email alerts, recovery messages, weekly summaries, configurable history retention and a local report export.
 
 Selected forms remain monitored when a page placement disappears or the form is unpublished or deleted. These changes are reported separately from email-configuration warnings so the administrator can review them or explicitly stop monitoring.
@@ -53,6 +53,8 @@ The optional SiteAssure service is operated by WPAssist. Installing or activatin
 
 Connection sends the website URL, supplied verification email and software/version information. Once connected, signed HTTPS requests send heartbeats (normally every ten minutes), scan results, minimized diagnostic messages and evidence, capabilities, selected monitor definitions, notification preferences, reporting periods and aggregate weekly counters. The plugin polls for authorized commands and retries temporarily failed reports.
 
+When no controlled form email has reached SiteAssure within seven days, the authenticated heartbeat may provide a one-use receiving address and opaque reference for an automatic email delivery backup check. WordPress sends a privacy-safe test message to that address and reports whether its mail API accepted the handoff. The cloud records whether the message arrived, allows time for delayed hosting mail, and can alert or recover the resulting delivery incident. The message contains no visitor, customer or form-submission data, and its body is not retained by the monitoring database. A recent verified controlled form email suppresses this backup message.
+
 Form definitions contain provider IDs, names, public placement and last-known URLs, lifecycle and transaction-eligibility status, selectors, inactivity settings and successful real-submission timestamps. Critical-page definitions contain configured URLs, content word-count baselines and intentional-edit revision tokens, not page text. WooCommerce monitoring additionally sends eligible product/variation IDs, public URLs, variation attributes, cart/checkout URLs and expected gateway IDs and labels.
 
 Authorized form tests exchange generated values, bounded provider/action identifiers, suppression and cleanup outcomes, and test email with the service. If expressly approved, staging access or generated test-user credentials are sent over HTTPS and stored encrypted locally and by the service. Real customer credentials are not collected. Pausing stops normal reporting; disconnecting removes local pairing credentials. Local monitoring continues.
@@ -63,7 +65,7 @@ Local settings, scan results, activity and incident history stay in the WordPres
 
 Cloud monitoring does not collect visitor-submitted field values, real customer credentials, configured WordPress mail recipients, message bodies, CAPTCHA keys, mail credentials or visitor IP addresses as monitoring fields. Test notifications use generated data. Only bounded action IDs, provider labels, categories and suppression outcomes are reported for downstream integrations; subscriber data, custom action titles, list IDs and provider credentials are excluded.
 
-Connected websites synchronize four email preferences, their revision, weekly-summary timestamps and aggregate counters. Authorized account managers can manage these preferences. WordPress mail recipients remain local; cloud notifications use account recipients. Local alerts use WordPress mail. The cloud sends connected weekly summaries, with a local fallback if reporting is unavailable.
+Connected websites synchronize notification preferences, their revision, weekly-summary timestamps and aggregate counters. Authorized account managers can manage alert, recovery and weekly-summary preferences. The adaptive email delivery backup is automatic while cloud reporting is active. WordPress notification recipients remain local; cloud notifications use account recipients. Local alerts use WordPress mail. The cloud sends connected weekly summaries, with a local fallback if reporting is unavailable.
 
 History retention is configurable. Uninstalling preserves local data unless Delete data on uninstall is enabled. Disconnect the cloud website before removing the plugin if you also want independent cloud monitoring to stop; deleting local data does not delete the service account or its history.
 
@@ -98,6 +100,24 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 
 == Changelog ==
 
+= 0.21.83 =
+* Respect Contact Form 7 first-as-label dropdowns when generating validation and controlled-test values, including custom prompt wording.
+* Skip blank, disabled, and explicitly marked placeholder choices in WPForms, Gravity Forms, and Formidable transaction profiles.
+* Use the informational colour treatment for successful cloud email-delivery verification and related-plugin guidance.
+
+= 0.21.82 =
+* Start an independent email delivery verification immediately after connected onboarding completes.
+* Correct the plain-text mail arguments used by the verification message so mail transports do not receive an empty attachment.
+* Pause controlled form submissions until the initial verification message arrives, while leaving visibility, uptime, and critical-page monitoring active.
+* Add a manual email-verification retry action and display the cloud-owned verification state on the Forms screen.
+* Remove URL fragments from onboarding critical-page choices and deduplicate them against their parent page.
+
+= 0.21.81 =
+* Replace the optional administrator-address mail heartbeat with an automatic cloud-backed email delivery check.
+* Suppress the backup message whenever a controlled form email has already verified delivery within seven days.
+* Send each due backup check to an opaque SiteAssure inbox and report the local WordPress mail handoff result.
+* Display automatic delivery coverage without requiring an enable/disable decision.
+
 = 0.21.80 =
 * Report protected plugins that were removed from WordPress so their monitoring can be intentionally stopped from the connected cloud app.
 * Allow the signed stop-monitoring command to remove an inactive or no-longer-installed plugin from protected functionality and reconcile its incident with a fresh scan.
@@ -129,6 +149,9 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 * Earlier release notes are retained in changelog.txt.
 
 == Upgrade Notice ==
+
+= 0.21.81 =
+Adds adaptive cloud verification of outgoing WordPress email. Cloud release 0.24.156 and migration 0079 are required for the new automatic check.
 
 = 0.21.80 =
 Allows intentionally removed protected plugins to be retired from monitoring and closes their related incident after synchronization.

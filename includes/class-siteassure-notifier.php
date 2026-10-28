@@ -54,8 +54,8 @@ class SiteAssure_Notifier {
 	 * Cloud owns monitoring notifications so the same finding is not sent once
 	 * through WordPress and again through the independent service. If cloud
 	 * reporting is paused, revoked, or disconnected, the saved local notification
-	 * settings resume automatically. The weekly WordPress mail heartbeat is a
-	 * delivery test rather than a notifier message and remains independent.
+	 * settings resume automatically. Automatic email-delivery backup checks are
+	 * coordinated independently by the cloud heartbeat.
 	 *
 	 * @param string $type   Notification type.
 	 * @param string $source Notification source.

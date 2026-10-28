@@ -92,6 +92,7 @@ class SiteAssure_Admin {
 		add_action( 'admin_post_siteassure_accept_page_content_baseline', array( $this, 'accept_page_content_baseline' ) );
 		add_action( 'admin_post_siteassure_accept_permalink_baseline', array( $this, 'accept_permalink_baseline' ) );
 		add_action( 'admin_post_siteassure_save_settings', array( $this, 'save_settings' ) );
+		add_action( 'admin_post_siteassure_retry_email_verification', array( $this, 'retry_email_verification' ) );
 		add_action( 'admin_post_siteassure_clear_activity', array( $this, 'clear_activity' ) );
 		add_action( 'admin_post_siteassure_export_report', array( $this, 'export_report' ) );
 		add_action( 'admin_post_siteassure_cloud_request_pairing', array( $this, 'cloud_request_pairing' ) );
@@ -659,11 +660,12 @@ class SiteAssure_Admin {
 				if ( empty( $row['enabled'] ) ) {
 					continue;
 				}
-				$url = SiteAssure_Utils::sanitize_monitor_url( $row['url'] ?? '' );
+				$url = SiteAssure_Utils::sanitize_monitor_url( preg_replace( '/#.*$/', '', (string) ( $row['url'] ?? '' ) ) );
 				if ( ! $url ) {
 					continue;
 				}
-				$pages[] = array(
+				$page_key = strtolower( untrailingslashit( $url ) );
+				$pages[ $page_key ] = array(
 					'label'   => sanitize_text_field( $row['label'] ?? __( 'Critical page', 'site-assurance' ) ),
 					'url'     => $url,
 					'post_id' => absint( $row['post_id'] ?? 0 ),
@@ -672,7 +674,7 @@ class SiteAssure_Admin {
 			if ( ! $pages && empty( $settings['onboarding_rerun_active'] ) ) {
 				$pages[] = array( 'label' => __( 'Homepage', 'site-assurance' ), 'url' => home_url( '/' ), 'post_id' => absint( get_option( 'page_on_front' ) ) );
 			}
-			$settings['critical_pages'] = $pages;
+			$settings['critical_pages'] = array_values( $pages );
 			update_option( 'siteassure_settings', $settings, false );
 			$this->scanner->reconcile_monitoring_configuration( $previous_settings, $settings );
 			do_action( 'siteassure_monitoring_settings_changed' );
@@ -781,7 +783,6 @@ class SiteAssure_Admin {
 			$settings['email_alerts']             = isset( $_POST['email_alerts'] ) && is_scalar( $_POST['email_alerts'] ) ? 1 : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 			$settings['recovery_emails']           = isset( $_POST['recovery_emails'] ) && is_scalar( $_POST['recovery_emails'] ) ? 1 : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 			$settings['weekly_assurance_summary']  = isset( $_POST['weekly_assurance_summary'] ) && is_scalar( $_POST['weekly_assurance_summary'] ) ? 1 : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
-			$settings['weekly_mail_heartbeat']     = isset( $_POST['weekly_mail_heartbeat'] ) && is_scalar( $_POST['weekly_mail_heartbeat'] ) ? 1 : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 			update_option( 'siteassure_settings', $settings, false );
 			$this->complete_onboarding();
 		}
@@ -904,6 +905,9 @@ class SiteAssure_Admin {
 			__( 'Critical pages, tracked forms, payment gateways, and local alert preferences were configured.', 'site-assurance' ),
 			array( 'area' => 'settings' )
 		);
+		if ( $this->cloud->is_reporting_active() ) {
+			$this->cloud->send_heartbeat();
+		}
 		wp_safe_redirect( add_query_arg( array( 'page' => 'site-assurance-onboarding', 'step' => 'complete', 'discover_forms' => $discover_forms ? 1 : 0 ), admin_url( 'admin.php' ) ) );
 		exit;
 	}
@@ -950,13 +954,14 @@ class SiteAssure_Admin {
 		$selected = array();
 		foreach ( (array) $settings['critical_pages'] as $page ) {
 			if ( ! empty( $page['url'] ) ) {
+				$page['url'] = preg_replace( '/#.*$/', '', (string) $page['url'] );
 				$selected[ strtolower( untrailingslashit( $page['url'] ) ) ] = $page;
 			}
 		}
 
 		$choices = array();
 		$add     = function ( $label, $url, $post_id = 0, $recommended = false ) use ( &$choices, $selected, $preselect_recommendations ) {
-			$url = esc_url_raw( $url );
+			$url = preg_replace( '/#.*$/', '', esc_url_raw( $url ) );
 			if ( ! $url ) {
 				return;
 			}
@@ -1368,8 +1373,8 @@ class SiteAssure_Admin {
 					</form>
 				</section>
 			<?php elseif ( 'alerts' === $step ) : $notification_email = SiteAssure_Utils::get_notification_email( $settings ); $connection = $this->cloud->get_connection(); $cloud_alerts_active = $this->cloud->is_reporting_active(); if ( empty( $settings['notification_email_customized'] ) && ! empty( $connection['email'] ) && is_email( $connection['email'] ) ) { $notification_email = sanitize_email( $connection['email'] ); } ?>
-				<section class="siteassure-onboarding__panel siteassure-card"><span class="siteassure-eyebrow"><?php esc_html_e( 'Alerts', 'site-assurance' ); ?></span><h1><?php esc_html_e( 'Choose how SiteAssure should notify you', 'site-assurance' ); ?></h1><p><?php echo esc_html( $cloud_alerts_active ? __( 'Cloud reporting is active, so monitoring alerts, recoveries, and summaries will be sent once by SiteAssure Cloud. These choices sync with the cloud app. WordPress sends the weekly mail heartbeat and resumes sending monitoring notifications if cloud reporting is paused or disconnected.', 'site-assurance' ) : __( 'Enter the email address that should receive notifications, then choose the types of updates you want SiteAssure to send.', 'site-assurance' ) ); ?></p>
-					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="siteassure-onboarding-form"><input type="hidden" name="action" value="siteassure_onboarding_save"><input type="hidden" name="onboarding_step" value="alerts"><?php wp_nonce_field( 'siteassure_onboarding_save' ); ?><div class="siteassure-field"><label><?php esc_html_e( 'Notification email', 'site-assurance' ); ?></label><input type="email" name="notification_email" value="<?php echo esc_attr( $notification_email ); ?>" required></div><div class="siteassure-field-grid"><label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Scheduled issue alerts', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Email when a scheduled scan finds a new warning or critical issue.', 'site-assurance' ); ?></small></span><input type="checkbox" name="email_alerts" value="1" <?php checked( ! empty( $settings['email_alerts'] ) ); ?>><span class="siteassure-toggle"></span></label><label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Recovery confirmations', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Email when a previously reported issue becomes healthy.', 'site-assurance' ); ?></small></span><input type="checkbox" name="recovery_emails" value="1" <?php checked( ! empty( $settings['recovery_emails'] ) ); ?>><span class="siteassure-toggle"></span></label><label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Weekly assurance summary', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Receive a weekly status summary even when the site is healthy.', 'site-assurance' ); ?></small></span><input type="checkbox" name="weekly_assurance_summary" value="1" <?php checked( ! empty( $settings['weekly_assurance_summary'] ) ); ?>><span class="siteassure-toggle"></span></label><label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Weekly WordPress mail heartbeat', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Send one real test message through WordPress each week.', 'site-assurance' ); ?></small></span><input type="checkbox" name="weekly_mail_heartbeat" value="1" <?php checked( ! empty( $settings['weekly_mail_heartbeat'] ) ); ?>><span class="siteassure-toggle"></span></label></div><div class="siteassure-onboarding__actions"><a class="siteassure-text-button" href="<?php echo esc_url( add_query_arg( array( 'page' => 'site-assurance-onboarding', 'step' => 'cloud' ), admin_url( 'admin.php' ) ) ); ?>"><?php esc_html_e( 'Back', 'site-assurance' ); ?></a><button class="siteassure-button siteassure-button--primary" type="submit"><?php esc_html_e( 'Finish setup', 'site-assurance' ); ?></button></div></form>
+				<section class="siteassure-onboarding__panel siteassure-card"><span class="siteassure-eyebrow"><?php esc_html_e( 'Alerts', 'site-assurance' ); ?></span><h1><?php esc_html_e( 'Choose how SiteAssure should notify you', 'site-assurance' ); ?></h1><p><?php echo esc_html( $cloud_alerts_active ? __( 'Cloud reporting is active, so monitoring alerts, recoveries, and summaries will be sent once by SiteAssure Cloud. These choices sync with the cloud app. SiteAssure also verifies outgoing WordPress email automatically when recent form testing has not already provided coverage.', 'site-assurance' ) : __( 'Enter the email address that should receive notifications, then choose the types of updates you want SiteAssure to send.', 'site-assurance' ) ); ?></p>
+					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="siteassure-onboarding-form"><input type="hidden" name="action" value="siteassure_onboarding_save"><input type="hidden" name="onboarding_step" value="alerts"><?php wp_nonce_field( 'siteassure_onboarding_save' ); ?><div class="siteassure-field"><label><?php esc_html_e( 'Notification email', 'site-assurance' ); ?></label><input type="email" name="notification_email" value="<?php echo esc_attr( $notification_email ); ?>" required></div><div class="siteassure-field-grid"><label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Scheduled issue alerts', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Email when a scheduled scan finds a new warning or critical issue.', 'site-assurance' ); ?></small></span><input type="checkbox" name="email_alerts" value="1" <?php checked( ! empty( $settings['email_alerts'] ) ); ?>><span class="siteassure-toggle"></span></label><label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Recovery confirmations', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Email when a previously reported issue becomes healthy.', 'site-assurance' ); ?></small></span><input type="checkbox" name="recovery_emails" value="1" <?php checked( ! empty( $settings['recovery_emails'] ) ); ?>><span class="siteassure-toggle"></span></label><label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Weekly assurance summary', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Receive a weekly status summary even when the site is healthy.', 'site-assurance' ); ?></small></span><input type="checkbox" name="weekly_assurance_summary" value="1" <?php checked( ! empty( $settings['weekly_assurance_summary'] ) ); ?>><span class="siteassure-toggle"></span></label><div class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Automatic email delivery backup', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'SiteAssure sends a privacy-safe backup message only when a recent controlled form email has not already verified delivery.', 'site-assurance' ); ?></small></span><span class="siteassure-badge siteassure-badge--pass"><?php esc_html_e( 'Automatic', 'site-assurance' ); ?></span></div></div><div class="siteassure-onboarding__actions"><a class="siteassure-text-button" href="<?php echo esc_url( add_query_arg( array( 'page' => 'site-assurance-onboarding', 'step' => 'cloud' ), admin_url( 'admin.php' ) ) ); ?>"><?php esc_html_e( 'Back', 'site-assurance' ); ?></a><button class="siteassure-button siteassure-button--primary" type="submit"><?php esc_html_e( 'Finish setup', 'site-assurance' ); ?></button></div></form>
 				</section>
 			<?php elseif ( 'cloud' === $step ) : $pairing = $this->cloud->get_pairing(); $connected = $this->cloud->is_connected(); ?>
 				<section class="siteassure-onboarding__panel siteassure-card"><span class="siteassure-eyebrow"><?php esc_html_e( 'Free cloud monitoring', 'site-assurance' ); ?></span><h1><?php esc_html_e( 'Connect Free SiteAssure Cloud', 'site-assurance' ); ?></h1><p><?php esc_html_e( 'Connect this website for independent uptime monitoring, centralized status history, and supported remote transaction checks. Enter your email address and use the one-time verification code to create or access your free cloud account.', 'site-assurance' ); ?></p>
@@ -2002,7 +2007,6 @@ class SiteAssure_Admin {
 			$settings['notification_email_customized'] = 1;
 		}
 		$settings['email_alerts']              = isset( $_POST['email_alerts'] ) && is_scalar( $_POST['email_alerts'] ) ? 1 : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
-		$settings['weekly_mail_heartbeat']      = isset( $_POST['weekly_mail_heartbeat'] ) && is_scalar( $_POST['weekly_mail_heartbeat'] ) ? 1 : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		$settings['weekly_assurance_summary']   = isset( $_POST['weekly_assurance_summary'] ) && is_scalar( $_POST['weekly_assurance_summary'] ) ? 1 : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		$settings['recovery_emails']            = isset( $_POST['recovery_emails'] ) && is_scalar( $_POST['recovery_emails'] ) ? 1 : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		$settings['event_retention_days']       = isset( $_POST['event_retention_days'] ) && is_scalar( $_POST['event_retention_days'] ) ? max( 7, min( 365, siteassure_sanitize_request( wp_unslash( $_POST['event_retention_days'] ), 'integer' ) ) ) : 90; // phpcs:ignore WordPress.Security.NonceVerification.Missing
@@ -2140,6 +2144,7 @@ class SiteAssure_Admin {
 			$this->cloud->maybe_sync_state( 45 );
 			$cloud_connected = $this->cloud->is_connected();
 		}
+		$email_verification = $this->cloud->get_email_delivery_backup_status();
 		$cloud_score       = $cloud_connected ? $this->cloud->get_monitoring_score() : array();
 		$cloud_score_value = $cloud_connected && isset( $cloud_score['score'] ) && is_numeric( $cloud_score['score'] ) ? max( 0, min( 100, absint( $cloud_score['score'] ) ) ) : null;
 		$display_score     = $cloud_connected ? $cloud_score_value : ( $latest ? $this->display_score( $latest['score'] ) : null );
@@ -2308,6 +2313,9 @@ class SiteAssure_Admin {
 		<?php if ( 'critical' === $mail_runtime['last_status'] ) : ?>
 			<div class="siteassure-inline-notice siteassure-inline-notice--critical siteassure-section-card--spaced"><?php echo wp_kses( $this->icon( 'alert', 18 ), SiteAssure_Utils::icon_allowed_html() ); ?><div><strong><?php esc_html_e( 'WordPress mail is failing', 'site-assurance' ); ?></strong><p><?php echo esc_html( sprintf( /* translators: %1$s: preceding WordPress mail health message. */ __( '%1$s Local SiteAssure email alerts may not be delivered. Alert attempts are limited while the mail path remains unhealthy.', 'site-assurance' ), $mail_runtime['last_error'] ? $mail_runtime['last_error'] : __( 'The latest recorded mail attempt failed.', 'site-assurance' ) ) ); ?></p><a href="<?php echo esc_url( admin_url( 'admin.php?page=site-assurance-forms' ) ); ?>"><?php esc_html_e( 'Review mail health', 'site-assurance' ); ?></a></div></div>
 		<?php endif; ?>
+		<?php if ( ! empty( $email_verification['form_testing_blocked'] ) ) : ?>
+			<div class="siteassure-inline-notice siteassure-inline-notice--warning siteassure-section-card--spaced"><?php echo wp_kses( $this->icon( 'mail', 18 ), SiteAssure_Utils::icon_allowed_html() ); ?><div><strong><?php esc_html_e( 'Email delivery verification required', 'site-assurance' ); ?></strong><p><?php echo esc_html( $email_verification['summary'] ); ?></p><p><?php esc_html_e( 'Controlled form submissions are paused. Other monitoring continues.', 'site-assurance' ); ?></p><form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>"><input type="hidden" name="action" value="siteassure_retry_email_verification"><?php wp_nonce_field( 'siteassure_retry_email_verification' ); ?><button type="submit" class="siteassure-button siteassure-button--secondary" <?php disabled( empty( $email_verification['can_retry'] ) ); ?>><?php esc_html_e( 'Retry email verification', 'site-assurance' ); ?></button></form></div></div>
+		<?php endif; ?>
 		<div class="siteassure-dashboard-grid">
 			<section class="siteassure-score-card siteassure-card">
 				<div class="siteassure-score-card__content">
@@ -2444,10 +2452,12 @@ class SiteAssure_Admin {
 		$summary              = $this->form_auditor->summarize_forms( $forms );
 		$operational          = $this->form_auditor->get_operational_summary();
 		$mail_runtime         = $this->form_auditor->get_mail_runtime();
+		$email_verification   = $this->cloud->get_email_delivery_backup_status();
+		$email_verification_notice_class = isset( $email_verification['state'] ) && 'verified' === $email_verification['state'] ? ' siteassure-inline-notice--info' : '';
 		$mail_source_labels   = array(
 			'website'          => __( 'a website email', 'site-assurance' ),
 			'manual_test'      => __( 'the manual WordPress mail test', 'site-assurance' ),
-			'weekly_heartbeat' => __( 'the weekly mail heartbeat', 'site-assurance' ),
+			'weekly_heartbeat' => __( 'the legacy mail heartbeat', 'site-assurance' ),
 			'scan_alert'       => __( 'a scheduled SiteAssure alert', 'site-assurance' ),
 			'immediate_alert'  => __( 'an immediate SiteAssure alert', 'site-assurance' ),
 			'weekly_summary'   => __( 'the weekly SiteAssure summary', 'site-assurance' ),
@@ -2697,6 +2707,7 @@ class SiteAssure_Admin {
 			<div class="siteassure-form-card__header"><div class="siteassure-form-icon"><?php echo wp_kses( $this->icon( 'mail', 21 ), SiteAssure_Utils::icon_allowed_html() ); ?></div><div><h2><?php esc_html_e( 'WordPress mail health', 'site-assurance' ); ?></h2><p><?php esc_html_e( 'SiteAssure passively records whether WordPress reports successful or failed mail processing. It stores counters, timestamps, and error text only—not recipients, subjects, or message bodies.', 'site-assurance' ); ?></p></div></div>
 			<div class="siteassure-mail-health-grid"><div><span><?php esc_html_e( 'Current status', 'site-assurance' ); ?></span><strong><?php echo esc_html( $mail_value ); ?></strong></div><div><span><?php esc_html_e( 'Last successful handoff', 'site-assurance' ); ?></span><strong><?php echo esc_html( SiteAssure_Utils::format_date( $mail_runtime['last_success_at'] ) ); ?></strong></div><div><span><?php esc_html_e( 'Last recorded failure', 'site-assurance' ); ?></span><strong><?php echo esc_html( SiteAssure_Utils::format_date( $mail_runtime['last_failure_at'] ) ); ?></strong></div><div><span><?php esc_html_e( 'Observed website outcomes', 'site-assurance' ); ?></span><strong><?php echo esc_html( sprintf( /* translators: %1$d: accepted mail handoff count, %2$d: mail failure count. */ __( '%1$d accepted · %2$d failed', 'site-assurance' ), absint( $mail_runtime['success_count'] ), absint( $mail_runtime['failure_count'] ) ) ); ?></strong></div></div>
 			<?php if ( ! empty( $mail_runtime['last_error'] ) ) : ?><div class="siteassure-inline-notice siteassure-inline-notice--critical siteassure-mail-health-error"><?php echo wp_kses( $this->icon( 'alert', 17 ), SiteAssure_Utils::icon_allowed_html() ); ?><div><strong><?php esc_html_e( 'Most recent mail error', 'site-assurance' ); ?></strong><p><?php echo esc_html( $mail_runtime['last_error'] ); ?></p><?php if ( $mail_failure_source ) : ?><p><?php echo esc_html( sprintf( /* translators: %s: mail failure source label. */ __( 'Detected during %s.', 'site-assurance' ), $mail_failure_source ) ); ?></p><?php endif; ?><p><?php esc_html_e( 'Local SiteAssure email alerts may not be delivered through the same failing mail path. Alert attempts are limited to prevent repeated failures until mail health recovers.', 'site-assurance' ); ?></p></div></div><?php endif; ?>
+			<div class="siteassure-inline-notice<?php echo esc_attr( $email_verification_notice_class ); ?> siteassure-section-card--spaced"><div><strong><?php esc_html_e( 'Cloud email delivery verification', 'site-assurance' ); ?></strong><p><?php echo esc_html( $email_verification['summary'] ); ?></p><?php if ( ! empty( $email_verification['form_testing_blocked'] ) ) : ?><p><?php esc_html_e( 'Controlled form submissions are paused; visibility, uptime, and critical-page monitoring continue.', 'site-assurance' ); ?></p><?php endif; ?></div><?php if ( ! empty( $email_verification['form_testing_blocked'] ) ) : ?><form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>"><input type="hidden" name="action" value="siteassure_retry_email_verification"><?php wp_nonce_field( 'siteassure_retry_email_verification' ); ?><button type="submit" class="siteassure-button siteassure-button--secondary" <?php disabled( empty( $email_verification['can_retry'] ) ); ?>><?php esc_html_e( 'Retry email verification', 'site-assurance' ); ?></button></form><?php endif; ?></div>
 			<div class="siteassure-mail-test-controls"><div class="siteassure-field"><label for="siteassure-mail-test-recipient"><?php esc_html_e( 'Optional test recipient', 'site-assurance' ); ?></label><input id="siteassure-mail-test-recipient" type="email" value="<?php echo esc_attr( SiteAssure_Utils::get_notification_email() ); ?>"><p><?php esc_html_e( 'Send a real message through the current WordPress mail configuration. Check the inbox to confirm delivery for this individual test.', 'site-assurance' ); ?></p></div><button type="button" class="siteassure-button siteassure-button--secondary" data-siteassure-mail-test><?php echo wp_kses( $this->icon( 'mail', 16 ), SiteAssure_Utils::icon_allowed_html() ); ?><?php esc_html_e( 'Send WordPress mail test', 'site-assurance' ); ?></button></div>
 			<div class="siteassure-mail-test-result" hidden data-siteassure-mail-test-result></div>
 			<?php if ( $latest_mail_test ) : ?><p class="siteassure-muted siteassure-mail-test-last"><?php echo esc_html( sprintf( /* translators: %1$s: formatted test date and time, %2$s: test outcome message. */ __( 'Last manual test: %1$s — %2$s', 'site-assurance' ), SiteAssure_Utils::format_date( $latest_mail_test['created_at'] ), $latest_mail_test['message'] ) ); ?></p><?php endif; ?>
@@ -2704,6 +2715,20 @@ class SiteAssure_Admin {
 
 		<?php
 		$this->page_end();
+	}
+
+	/** Retry the cloud-owned email-delivery verification. */
+	public function retry_email_verification() {
+		$this->guard();
+		check_admin_referer( 'siteassure_retry_email_verification' );
+		$result = $this->cloud->retry_email_delivery_verification();
+		if ( is_wp_error( $result ) ) {
+			$this->set_settings_notice( 'error', $result->get_error_message() );
+		} else {
+			$this->set_settings_notice( 'success', __( 'Email delivery verification was requested. SiteAssure will unlock controlled form testing when the message reaches its verification mailbox.', 'site-assurance' ) );
+		}
+		wp_safe_redirect( admin_url( 'admin.php?page=site-assurance-forms' ) );
+		exit;
 	}
 
 	/**
@@ -3044,7 +3069,7 @@ class SiteAssure_Admin {
 					<div><h2><?php esc_html_e( 'Protected functionality', 'site-assurance' ); ?></h2><p><?php esc_html_e( 'Select plugins whose failure could interrupt leads, bookings, events, purchases, page layouts, customer access, email, or other important website functions.', 'site-assurance' ); ?></p></div>
 				</div>
 
-				<div class="siteassure-inline-notice">
+				<div class="siteassure-inline-notice siteassure-inline-notice--info">
 					<?php echo wp_kses( $this->icon( 'info', 18 ), SiteAssure_Utils::icon_allowed_html() ); ?>
 					<div><strong><?php esc_html_e( 'Related plugins are protected together', 'site-assurance' ); ?></strong><p><?php esc_html_e( 'Selecting any plugin in a recognized family automatically protects the other installed components in that family. Supported form providers, anti-spam integrations, and WooCommerce are protected automatically and cannot be deselected.', 'site-assurance' ); ?></p></div>
 				</div>
@@ -3207,6 +3232,8 @@ class SiteAssure_Admin {
 		$notification_email  = SiteAssure_Utils::get_notification_email( $settings );
 		$uses_admin_email    = ! SiteAssure_Utils::has_custom_notification_email( $settings );
 		$cloud_alerts_active = $this->cloud->is_reporting_active();
+		$email_backup        = $this->cloud->get_email_delivery_backup_status();
+		$email_backup_tone   = in_array( $email_backup['state'], array( 'attention', 'cloud_required', 'unavailable' ), true ) ? 'warning' : ( 'checking' === $email_backup['state'] ? 'info' : 'pass' );
 
 		$this->page_start( __( 'Settings', 'site-assurance' ), __( 'Control local alerts, history retention, and plugin data.', 'site-assurance' ) );
 		$this->updated_notice();
@@ -3226,7 +3253,7 @@ class SiteAssure_Admin {
 					<label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Enable scheduled email alerts', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Avoids repeating the same unchanged alert.', 'site-assurance' ); ?></small></span><input type="checkbox" name="email_alerts" value="1" <?php checked( ! empty( $settings['email_alerts'] ) ); ?>><span class="siteassure-toggle"></span></label>
 					<label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Send recovery confirmations', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Email when a previously reported issue or protected function becomes healthy again.', 'site-assurance' ); ?></small></span><input type="checkbox" name="recovery_emails" value="1" <?php checked( ! empty( $settings['recovery_emails'] ) ); ?>><span class="siteassure-toggle"></span></label>
 					<label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Send weekly summary', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'A concise weekly report of protected functionality, forms, mail, changes, and incidents—even when everything is healthy.', 'site-assurance' ); ?></small></span><input type="checkbox" name="weekly_assurance_summary" value="1" <?php checked( ! empty( $settings['weekly_assurance_summary'] ) ); ?>><span class="siteassure-toggle"></span></label>
-					<label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Send weekly mail heartbeat', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Sends one real test message each week through WordPress. Receiving it confirms delivery for that specific message.', 'site-assurance' ); ?></small></span><input type="checkbox" name="weekly_mail_heartbeat" value="1" <?php checked( ! empty( $settings['weekly_mail_heartbeat'] ) ); ?>><span class="siteassure-toggle"></span></label>
+					<div class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Email delivery verification', 'site-assurance' ); ?></strong><small><?php echo esc_html( $email_backup['summary'] ); ?></small></span><span class="siteassure-badge siteassure-badge--<?php echo esc_attr( $email_backup_tone ); ?>"><?php echo esc_html( 'attention' === $email_backup['state'] ? __( 'Needs attention', 'site-assurance' ) : ( 'checking' === $email_backup['state'] ? __( 'Checking', 'site-assurance' ) : ( 'cloud_required' === $email_backup['state'] ? __( 'Cloud required', 'site-assurance' ) : __( 'Automatic', 'site-assurance' ) ) ) ); ?></span></div>
 				</div>
 			</section>
 

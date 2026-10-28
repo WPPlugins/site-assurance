@@ -35,6 +35,8 @@ delete_option( 'siteassure_mail_runtime' );
 delete_option( 'siteassure_last_mail_heartbeat' );
 delete_option( 'siteassure_last_mail_heartbeat_attempt' );
 delete_option( 'siteassure_last_mail_heartbeat_failure' );
+delete_option( 'siteassure_email_delivery_backup' );
+delete_transient( 'siteassure_email_delivery_check_lock' );
 delete_option( 'siteassure_last_local_alert_attempt' );
 delete_option( 'siteassure_last_local_alert_suppressed_at' );
 delete_option( 'siteassure_last_local_alert_source' );

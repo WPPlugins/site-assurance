@@ -4821,61 +4821,16 @@ class SiteAssure_Form_Auditor {
 	}
 
 	/**
-	 * Send the optional weekly WordPress mail heartbeat when it is due.
+	 * Legacy daily-scan hook retained for upgrade compatibility.
+	 *
+	 * Email-delivery backup checks are now issued adaptively by the connected
+	 * cloud service through signed heartbeats. A local message sent to an
+	 * administrator cannot prove that a missing message was noticed.
 	 *
 	 * @return void
 	 */
 	public function maybe_send_weekly_heartbeat() {
-		$settings = SiteAssure_Utils::get_settings();
-		if ( empty( $settings['weekly_mail_heartbeat'] ) ) {
-			return;
-		}
-
-		$now          = time();
-		$last_success = absint( get_option( 'siteassure_last_mail_heartbeat', 0 ) );
-		$last_attempt = absint( get_option( 'siteassure_last_mail_heartbeat_attempt', 0 ) );
-		if ( $last_success && $last_success > $now - WEEK_IN_SECONDS ) {
-			return;
-		}
-		if ( $last_attempt && wp_date( 'Y-m-d', $last_attempt ) === wp_date( 'Y-m-d', $now ) ) {
-			return;
-		}
-
-		$recipient = SiteAssure_Utils::get_notification_email( $settings );
-		if ( ! $recipient || ! is_email( $recipient ) ) {
-			return;
-		}
-
-		// Record the attempt before sending so overlapping cron requests cannot send duplicates.
-		update_option( 'siteassure_last_mail_heartbeat_attempt', $now, false );
-
-		$reference = 'SA-HEARTBEAT-' . strtoupper( wp_generate_password( 8, false, false ) );
-		$sent = SiteAssure_Utils::send_internal_mail(
-			$recipient,
-			sprintf( /* translators: %s: website name. */ __( '[SiteAssure] Weekly mail heartbeat for %s', 'site-assurance' ), wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) ),
-			sprintf( __( "This is the optional weekly SiteAssure mail heartbeat.\n\nWebsite: %1\$s\nReference: %2\$s\n\nReceiving it confirms delivery for this specific message.", 'site-assurance' ), home_url( '/' ), $reference ),
-			'',
-			array(),
-			'weekly_heartbeat'
-		);
-		$mail_result = SiteAssure_Utils::get_last_internal_mail_result();
-
-		if ( $sent ) {
-			update_option( 'siteassure_last_mail_heartbeat', $now, false );
-			delete_option( 'siteassure_last_mail_heartbeat_failure' );
-		} else {
-			update_option( 'siteassure_last_mail_heartbeat_failure', $now, false );
-		}
-
-		$this->logger->log_event(
-			'mail_heartbeat',
-			$sent ? 'pass' : 'critical',
-			$sent ? __( 'Weekly mail heartbeat accepted', 'site-assurance' ) : __( 'Weekly mail heartbeat failed', 'site-assurance' ),
-			$sent
-				? __( 'WordPress accepted the weekly heartbeat for processing. The next heartbeat is due in seven days.', 'site-assurance' )
-				: sprintf( /* translators: %s: error message. */ __( 'WordPress could not process the weekly heartbeat. SiteAssure will retry during the next daily scheduled scan. Error: %s', 'site-assurance' ), $mail_result['error'] ? $mail_result['error'] : __( 'No additional transport detail was reported.', 'site-assurance' ) ),
-			array( 'area' => 'forms', 'reference' => $reference )
-		);
+		return;
 	}
 
 	/**
@@ -5642,7 +5597,11 @@ class SiteAssure_Form_Auditor {
 				case 'select':
 				case 'radio':
 				case 'checkbox':
-					$value = $this->get_synthetic_choice_value( $values );
+					$first_is_label = 'select' === $type && (
+						( method_exists( $tag, 'has_option' ) && $tag->has_option( 'first_as_label' ) )
+						|| ( isset( $tag->options ) && in_array( 'first_as_label', (array) $tag->options, true ) )
+					);
+					$value = $this->get_synthetic_choice_value( $values, $first_is_label );
 					$value = 'checkbox' === $type ? array( $value ) : $value;
 					break;
 				case 'acceptance':
@@ -5738,11 +5697,19 @@ class SiteAssure_Form_Auditor {
 	 * "Select a service". The returned value remains one of the form's own
 	 * configured choices so Contact Form 7 validation stays representative.
 	 *
+	 * Contact Form 7 renders the first configured value with an empty submitted
+	 * value when first_as_label is enabled. include_blank inserts a separate
+	 * empty option and therefore leaves the configured values unchanged.
+	 *
 	 * @param array $values Contact Form 7 choice values.
+	 * @param bool  $first_is_label Whether CF7 uses the first value as a label.
 	 * @return string
 	 */
-	private function get_synthetic_choice_value( $values ) {
+	private function get_synthetic_choice_value( $values, $first_is_label = false ) {
 		$values = array_values( array_filter( array_map( 'strval', (array) $values ), 'strlen' ) );
+		if ( $first_is_label ) {
+			array_shift( $values );
+		}
 		foreach ( $values as $value ) {
 			$value = trim( explode( '|', $value )[0] );
 			if ( '' !== $value && ! preg_match( '/^(?:select|choose|please select|please choose)(?:\s|$)/i', $value ) ) {

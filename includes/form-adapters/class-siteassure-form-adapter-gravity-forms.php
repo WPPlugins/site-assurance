@@ -894,17 +894,23 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 	/** @param mixed $field Field object. @return string */
 	private function first_choice( $field ) {
 		$choices = is_object( $field ) && isset( $field->choices ) && is_array( $field->choices ) ? $field->choices : array();
+		$fallback = '';
 		foreach ( $choices as $choice ) {
-			if ( is_array( $choice ) ) {
-				if ( ! empty( $choice['isSelected'] ) || ! isset( $selected ) ) {
-					$selected = isset( $choice['value'] ) ? $choice['value'] : ( $choice['text'] ?? '' );
-					if ( ! empty( $choice['isSelected'] ) ) {
-						break;
-					}
-				}
+			if ( ! is_array( $choice ) || ! empty( $choice['disabled'] ) || ! empty( $choice['isDisabled'] ) || ! empty( $choice['placeholder'] ) || ! empty( $choice['isPlaceholder'] ) ) {
+				continue;
+			}
+			$value = array_key_exists( 'value', $choice ) ? trim( (string) $choice['value'] ) : trim( (string) ( $choice['text'] ?? '' ) );
+			if ( '' === $value ) {
+				continue;
+			}
+			if ( ! empty( $choice['isSelected'] ) ) {
+				return $value;
+			}
+			if ( '' === $fallback ) {
+				$fallback = $value;
 			}
 		}
-		return isset( $selected ) ? (string) $selected : '';
+		return $fallback;
 	}
 
 	/** @param array $notifications Notifications. @return bool */

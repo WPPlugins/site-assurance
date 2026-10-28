@@ -1016,6 +1016,7 @@ class SiteAssure_Cloud {
 				'php_version'       => PHP_VERSION,
 				'site_time'         => $this->iso_now(),
 				'status'            => $status,
+				'onboarding_complete' => SiteAssure_Utils::is_onboarding_complete(),
 				'notification_preferences' => $notification_sync,
 				'weekly_metrics' => SiteAssure_Plugin::instance()->weekly_summary_snapshot(),
 			)
@@ -1023,6 +1024,9 @@ class SiteAssure_Cloud {
 		if ( ! is_wp_error( $result ) ) {
 			$this->update_connection_state( $result );
 			$this->mark_success( 'last_heartbeat_at' );
+			if ( ! empty( $result['email_delivery_backup'] ) && is_array( $result['email_delivery_backup'] ) ) {
+				$this->process_email_delivery_backup( $result['email_delivery_backup'] );
+			}
 			if ( ! empty( $result['notification_preferences']['supported'] ) ) {
 				$this->apply_notification_preferences( $result['notification_preferences'], $notification_sync['values'] );
 				if ( ! $acknowledging && ! empty( $result['notification_preferences']['pending'] ) ) {
@@ -1031,6 +1035,173 @@ class SiteAssure_Cloud {
 			}
 		}
 		return $result;
+	}
+
+	/**
+	 * Return the cloud-owned outgoing-email backup state for read-only admin UI.
+	 *
+	 * @return array
+	 */
+	public function get_email_delivery_backup_status() {
+		$saved = get_option( 'siteassure_email_delivery_backup', array() );
+		$saved = is_array( $saved ) ? $saved : array();
+		if ( ! $this->is_reporting_active() ) {
+			return array(
+				'active'  => false,
+				'state'   => 'cloud_required',
+				'summary' => __( 'Connect SiteAssure Cloud to verify outgoing email automatically.', 'site-assurance' ),
+			);
+		}
+		return wp_parse_args(
+			$saved,
+			array(
+				'active'  => true,
+				'state'   => 'active',
+				'summary' => __( 'SiteAssure verifies that WordPress email can reach its independent verification mailbox.', 'site-assurance' ),
+				'form_testing_blocked' => false,
+				'can_retry' => false,
+			)
+		);
+	}
+
+	/** Store only the bounded public status returned by the authenticated API. */
+	private function store_email_delivery_backup_status( $status ) {
+		if ( ! is_array( $status ) ) {
+			return;
+		}
+		$current = (array) get_option( 'siteassure_email_delivery_backup', array() );
+		$next    = array(
+			'active'             => ! empty( $status['active'] ),
+			'state'              => isset( $status['state'] ) ? sanitize_key( $status['state'] ) : 'active',
+			'summary'            => isset( $status['summary'] ) ? sanitize_text_field( $status['summary'] ) : '',
+			'last_verified_at'   => isset( $status['last_verified_at'] ) ? sanitize_text_field( $status['last_verified_at'] ) : '',
+			'next_check_after'   => isset( $status['next_check_after'] ) ? sanitize_text_field( $status['next_check_after'] ) : '',
+			'deadline_at'        => isset( $status['deadline_at'] ) ? sanitize_text_field( $status['deadline_at'] ) : '',
+			'next_retry_at'      => isset( $status['next_retry_at'] ) ? sanitize_text_field( $status['next_retry_at'] ) : '',
+			'retry_available_at' => isset( $status['retry_available_at'] ) ? sanitize_text_field( $status['retry_available_at'] ) : '',
+			'can_retry'          => ! empty( $status['can_retry'] ),
+			'form_testing_blocked' => ! empty( $status['form_testing_blocked'] ),
+			'last_check_id'      => isset( $current['last_check_id'] ) ? sanitize_text_field( $current['last_check_id'] ) : '',
+			'attempted_at'       => isset( $current['attempted_at'] ) ? sanitize_text_field( $current['attempted_at'] ) : '',
+			'send_accepted'      => ! empty( $current['send_accepted'] ),
+			'send_error'         => isset( $current['send_error'] ) ? sanitize_text_field( $current['send_error'] ) : '',
+			'attempt_reported'   => ! empty( $current['attempt_reported'] ),
+		);
+		update_option( 'siteassure_email_delivery_backup', $next, false );
+	}
+
+	/**
+	 * Send an idempotent cloud-directed backup message and report the local
+	 * wp_mail handoff result. The cloud inbox, not wp_mail(), determines pass.
+	 */
+	private function process_email_delivery_backup( $status ) {
+		$this->store_email_delivery_backup_status( $status );
+		if ( empty( $status['check'] ) || ! is_array( $status['check'] ) ) {
+			return;
+		}
+		$check     = $status['check'];
+		$check_id  = isset( $check['id'] ) ? sanitize_text_field( $check['id'] ) : '';
+		$recipient = isset( $check['recipient'] ) ? sanitize_email( $check['recipient'] ) : '';
+		$reference = isset( $check['reference'] ) ? strtoupper( sanitize_text_field( $check['reference'] ) ) : '';
+		$expires   = isset( $check['expires_at'] ) ? strtotime( sanitize_text_field( $check['expires_at'] ) ) : 0;
+		$domain    = false !== strrpos( $recipient, '@' ) ? strtolower( substr( $recipient, strrpos( $recipient, '@' ) + 1 ) ) : '';
+		if ( ! preg_match( '/^mailcheck_[a-f0-9]{32}$/', $check_id )
+			|| ! is_email( $recipient ) || 'inbound.wpsiteassure.com' !== $domain
+			|| ! preg_match( '/^SA-EMAIL-[A-F0-9]{12}$/', $reference )
+			|| ! $expires || $expires < time() - 300 ) {
+			return;
+		}
+
+		$runtime = (array) get_option( 'siteassure_email_delivery_backup', array() );
+		if ( isset( $runtime['last_check_id'] ) && hash_equals( (string) $runtime['last_check_id'], $check_id ) ) {
+			if ( empty( $runtime['attempt_reported'] ) && isset( $runtime['attempted_at'] ) && '' !== $runtime['attempted_at'] ) {
+				$this->report_email_delivery_attempt( $runtime );
+			}
+			return;
+		}
+		if ( get_transient( 'siteassure_email_delivery_check_lock' ) ) {
+			return;
+		}
+		set_transient( 'siteassure_email_delivery_check_lock', 1, 5 * MINUTE_IN_SECONDS );
+
+		$attempted_at = $this->iso_now();
+		$runtime      = array_merge(
+			$runtime,
+			array(
+				'last_check_id'    => $check_id,
+				'attempted_at'     => $attempted_at,
+				'send_accepted'    => false,
+				'send_error'       => '',
+				'attempt_reported' => false,
+			)
+		);
+		update_option( 'siteassure_email_delivery_backup', $runtime, false );
+
+		try {
+			$mail_result = array();
+			try {
+				$sent = SiteAssure_Utils::send_internal_mail(
+					$recipient,
+					sprintf( /* translators: %s: opaque verification reference. */ __( '[SiteAssure Test %s] Automatic email delivery check', 'site-assurance' ), $reference ),
+					sprintf( /* translators: %s: opaque verification reference. */ __( "SiteAssure requested this privacy-safe automatic message to verify that WordPress email can reach the monitoring service.\n\nReference: %s\n\nNo customer or form-submission data is included.", 'site-assurance' ), $reference ),
+					array( 'Content-Type: text/plain; charset=UTF-8' ),
+					array(),
+					'email_delivery_backup'
+				);
+				$mail_result = SiteAssure_Utils::get_last_internal_mail_result();
+			} catch ( Throwable $mail_error ) {
+				$sent        = false;
+				$mail_result = array( 'error' => $mail_error->getMessage() );
+			}
+			$runtime['send_accepted'] = (bool) $sent;
+			$runtime['send_error']    = ! $sent && ! empty( $mail_result['error'] ) ? SiteAssure_Utils::sanitize_mail_error( $mail_result['error'] ) : '';
+			update_option( 'siteassure_email_delivery_backup', $runtime, false );
+			$this->report_email_delivery_attempt( $runtime );
+		} finally {
+			delete_transient( 'siteassure_email_delivery_check_lock' );
+		}
+	}
+
+	/** Ask the cloud to start a new email-delivery verification attempt. */
+	public function retry_email_delivery_verification() {
+		if ( ! $this->is_reporting_active() ) {
+			return new WP_Error( 'cloud_required', __( 'Connect SiteAssure Cloud before retrying email verification.', 'site-assurance' ) );
+		}
+		$result = $this->signed_post(
+			'email-delivery-retry',
+			array( 'plugin_version' => SITEASSURE_VERSION )
+		);
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		if ( ! empty( $result['email_delivery_backup'] ) && is_array( $result['email_delivery_backup'] ) ) {
+			$this->process_email_delivery_backup( $result['email_delivery_backup'] );
+		}
+		return $result;
+	}
+
+	/** Report or retry the signed handoff observation without resending mail. */
+	private function report_email_delivery_attempt( $runtime ) {
+		if ( empty( $runtime['last_check_id'] ) || empty( $runtime['attempted_at'] ) ) {
+			return;
+		}
+		$result = $this->signed_post(
+			'email-delivery-check',
+			array(
+				'check_id'    => sanitize_text_field( $runtime['last_check_id'] ),
+				'accepted'    => ! empty( $runtime['send_accepted'] ),
+				'error'       => ! empty( $runtime['send_error'] ) ? sanitize_text_field( $runtime['send_error'] ) : null,
+				'attempted_at' => sanitize_text_field( $runtime['attempted_at'] ),
+			)
+		);
+		if ( is_wp_error( $result ) ) {
+			return;
+		}
+		$runtime['attempt_reported'] = true;
+		update_option( 'siteassure_email_delivery_backup', $runtime, false );
+		if ( ! empty( $result['email_delivery_backup'] ) && is_array( $result['email_delivery_backup'] ) ) {
+			$this->store_email_delivery_backup_status( $result['email_delivery_backup'] );
+		}
 	}
 
 	/** Schedule a preference report after any WordPress settings save. */

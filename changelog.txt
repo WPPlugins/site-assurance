@@ -3,6 +3,24 @@ SiteAssure development release history
 Earlier development build notes are retained here for reference.
 See readme.txt for the current release summary.
 
+= 0.21.83 =
+* Respect Contact Form 7 first-as-label dropdowns when generating validation and controlled-test values, including custom prompt wording.
+* Skip blank, disabled, and explicitly marked placeholder choices in WPForms, Gravity Forms, and Formidable transaction profiles.
+* Use the informational colour treatment for successful cloud email-delivery verification and related-plugin guidance.
+
+= 0.21.82 =
+* Start an independent email delivery verification immediately after connected onboarding completes.
+* Correct the verification message's plain-text mail arguments, preventing SMTP integrations from receiving an invalid empty attachment.
+* Pause manual and scheduled controlled form submissions until delivery is verified; continue visibility, uptime, and critical-page monitoring.
+* Add cloud-controlled automatic retries plus an administrator retry action on the Forms screen.
+* Strip URL fragments from onboarding critical-page choices and deduplicate anchor links against their parent page.
+
+= 0.21.81 =
+* Replace the optional administrator-address mail heartbeat with an automatic cloud-backed email delivery check.
+* Suppress the backup message whenever a controlled form email has already verified delivery within seven days.
+* Send each due backup check to an opaque SiteAssure inbox, report the local WordPress handoff result, and display the cloud-owned status without an enable/disable toggle.
+* Allow delayed hosting mail to correlate with the original check and recover its delivery incident.
+
 = 0.21.80 =
 * Report protected plugins that were removed from WordPress so their monitoring can be intentionally stopped from the connected cloud app.
 * Allow the signed stop-monitoring command to remove an inactive or no-longer-installed plugin from protected functionality and reconcile its incident with a fresh scan.
