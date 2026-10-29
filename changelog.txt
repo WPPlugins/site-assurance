@@ -3,6 +3,10 @@ SiteAssure development release history
 Earlier development build notes are retained here for reference.
 See readme.txt for the current release summary.
 
+= 0.21.84 =
+* Report short-lived server hostname and server-address inputs in connected heartbeats so SiteAssure Cloud can coordinate security-challenge recovery across related sites.
+* Document that the service immediately converts hosting identity inputs to a keyed fingerprint and does not retain the source values.
+
 = 0.21.83 =
 * Respect Contact Form 7 first-as-label dropdowns when generating validation and controlled-test values, including custom prompt wording.
 * Skip blank, disabled, and explicitly marked placeholder choices in WPForms, Gravity Forms, and Formidable transaction profiles.

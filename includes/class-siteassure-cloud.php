@@ -1017,6 +1017,7 @@ class SiteAssure_Cloud {
 				'site_time'         => $this->iso_now(),
 				'status'            => $status,
 				'onboarding_complete' => SiteAssure_Utils::is_onboarding_complete(),
+				'hosting_identity'  => $this->hosting_identity_payload(),
 				'notification_preferences' => $notification_sync,
 				'weekly_metrics' => SiteAssure_Plugin::instance()->weekly_summary_snapshot(),
 			)
@@ -1035,6 +1036,38 @@ class SiteAssure_Cloud {
 			}
 		}
 		return $result;
+	}
+
+	/**
+	 * Return short-lived server identity inputs for privacy-safe cloud cohorting.
+	 *
+	 * The cloud immediately converts these values to a keyed fingerprint and
+	 * never stores the hostname or address themselves. Sending both avoids
+	 * grouping unrelated sites that share a generic hostname or proxy address.
+	 *
+	 * @return array
+	 */
+	private function hosting_identity_payload() {
+		$hostname = function_exists( 'gethostname' ) ? gethostname() : '';
+		if ( ! is_string( $hostname ) || '' === trim( $hostname ) ) {
+			$hostname = php_uname( 'n' );
+		}
+		$hostname = is_string( $hostname ) ? strtolower( rtrim( trim( $hostname ), '.' ) ) : '';
+		$hostname = preg_match( '/^[a-z0-9][a-z0-9._:-]*$/', $hostname ) ? substr( $hostname, 0, 255 ) : '';
+
+		$server_addr = isset( $_SERVER['SERVER_ADDR'] ) && is_string( $_SERVER['SERVER_ADDR'] )
+			? trim( wp_unslash( $_SERVER['SERVER_ADDR'] ) )
+			: '';
+		if ( '' === $server_addr && isset( $_SERVER['LOCAL_ADDR'] ) && is_string( $_SERVER['LOCAL_ADDR'] ) ) {
+			$server_addr = trim( wp_unslash( $_SERVER['LOCAL_ADDR'] ) );
+		}
+		$server_addr = filter_var( $server_addr, FILTER_VALIDATE_IP ) ? strtolower( $server_addr ) : '';
+
+		return array(
+			'version'     => 1,
+			'hostname'    => $hostname,
+			'server_addr' => $server_addr,
+		);
 	}
 
 	/**
