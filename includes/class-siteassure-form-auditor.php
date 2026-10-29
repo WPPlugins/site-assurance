@@ -3383,6 +3383,7 @@ class SiteAssure_Form_Auditor {
 				'last_notification_check_at'  => '',
 				'notification_status'         => 'unknown',
 				'notification_message'        => __( 'Notification handoff has not been checked yet.', 'site-assurance' ),
+				'notification_reason'         => '',
 				'notification_count'          => 0,
 				'cloud_test_run_id'           => '',
 				'cloud_test_status'           => '',
@@ -3510,12 +3511,14 @@ class SiteAssure_Form_Auditor {
 				}
 			}
 
-			$cloud_handoff = $this->get_cloud_transaction_signal( $runtime, 'handoff' );
-			if ( ! empty( $capabilities['notification_handoff'] ) || ( ! empty( $form['transaction_supported'] ) && ! empty( $cloud_handoff['available'] ) ) ) {
+			$notification = $this->get_effective_notification_signal(
+				$runtime,
+				! empty( $capabilities['notification_handoff'] ),
+				! empty( $form['transaction_supported'] )
+			);
+			if ( ! empty( $notification['available'] ) ) {
 				++$summary['notification_supported'];
-				$notification_status = ! empty( $capabilities['notification_handoff'] )
-					? ( isset( $runtime['notification_status'] ) ? sanitize_key( $runtime['notification_status'] ) : 'unknown' )
-					: $cloud_handoff['status'];
+				$notification_status = $notification['status'];
 				$this->increment_summary_status( $summary, 'notification', $notification_status );
 				if ( in_array( $notification_status, array( 'warning', 'critical' ), true ) ) {
 					$summary['notification_attention_forms'][] = $form_reference;
@@ -4246,6 +4249,50 @@ class SiteAssure_Form_Auditor {
 		);
 	}
 
+	/**
+	 * Prefer a successful controlled cloud handoff when the provider's local
+	 * handoff check is unavailable. A cloud failure never replaces independent
+	 * local evidence; only the stronger successful result fills a local gap.
+	 *
+	 * @param array $runtime Form runtime data.
+	 * @param bool  $local_supported Whether the provider exposes a local check.
+	 * @param bool  $transaction_supported Whether a controlled test is eligible.
+	 * @return array
+	 */
+	private function get_effective_notification_signal( $runtime, $local_supported, $transaction_supported ) {
+		$runtime       = is_array( $runtime ) ? $runtime : array();
+		$local_status  = isset( $runtime['notification_status'] ) ? sanitize_key( $runtime['notification_status'] ) : 'unknown';
+		$local_message = isset( $runtime['notification_message'] ) ? sanitize_text_field( $runtime['notification_message'] ) : '';
+		$local_checked = ! empty( $runtime['last_notification_check_at'] ) ? sanitize_text_field( $runtime['last_notification_check_at'] ) : '';
+		$cloud         = $this->get_cloud_transaction_signal( $runtime, 'handoff' );
+
+		if ( ! empty( $cloud['available'] ) && 'pass' === $cloud['status']
+			&& ( ! $local_supported || in_array( $local_status, array( 'unknown', 'info', 'limited' ), true ) ) ) {
+			return array(
+				'available'  => true,
+				'status'     => 'pass',
+				'message'    => $cloud['message'],
+				'checked_at' => ! empty( $runtime['cloud_tested_at'] ) ? sanitize_text_field( $runtime['cloud_tested_at'] ) : $local_checked,
+				'source'     => 'cloud',
+			);
+		}
+
+		if ( $local_supported ) {
+			return array( 'available' => true, 'status' => $local_status, 'message' => $local_message, 'checked_at' => $local_checked, 'source' => 'local' );
+		}
+		if ( $transaction_supported && ! empty( $cloud['available'] ) ) {
+			return array(
+				'available'  => true,
+				'status'     => $cloud['status'],
+				'message'    => $cloud['message'],
+				'checked_at' => ! empty( $runtime['cloud_tested_at'] ) ? sanitize_text_field( $runtime['cloud_tested_at'] ) : '',
+				'source'     => 'cloud',
+			);
+		}
+
+		return array( 'available' => false, 'status' => $local_status, 'message' => $local_message, 'checked_at' => $local_checked, 'source' => 'none' );
+	}
+
 	/** Allow only documented cloud transaction status values. */
 	private function sanitize_cloud_transaction_value( $value, $allowed ) {
 		$value = sanitize_key( $value );
@@ -4556,6 +4603,12 @@ class SiteAssure_Form_Auditor {
 			}
 			$key     = sanitize_text_field( $form['key'] );
 			$runtime = isset( $form['runtime'] ) && is_array( $form['runtime'] ) ? $form['runtime'] : $this->get_form_runtime( $key );
+			$capabilities = isset( $form['capabilities'] ) && is_array( $form['capabilities'] ) ? $form['capabilities'] : array();
+			$notification = $this->get_effective_notification_signal(
+				$runtime,
+				! empty( $capabilities['notification_handoff'] ),
+				! empty( $form['transaction_supported'] )
+			);
 			$days    = $this->get_inactivity_days( $key );
 			$provider_map = array(
 				'cf7'          => 'contact_form_7',
@@ -4587,9 +4640,9 @@ class SiteAssure_Form_Auditor {
 				'validation_status'          => isset( $runtime['validation_status'] ) ? sanitize_key( $runtime['validation_status'] ) : 'unknown',
 				'validation_message'         => isset( $runtime['validation_message'] ) ? sanitize_text_field( $runtime['validation_message'] ) : '',
 				'last_validation_check_at'   => ! empty( $runtime['last_validation_check_at'] ) ? $runtime['last_validation_check_at'] : '',
-				'notification_status'        => isset( $runtime['notification_status'] ) ? sanitize_key( $runtime['notification_status'] ) : 'unknown',
-				'notification_message'       => isset( $runtime['notification_message'] ) ? sanitize_text_field( $runtime['notification_message'] ) : '',
-				'last_notification_check_at' => ! empty( $runtime['last_notification_check_at'] ) ? $runtime['last_notification_check_at'] : '',
+				'notification_status'        => $notification['status'],
+				'notification_message'       => sanitize_text_field( $notification['message'] ),
+				'last_notification_check_at' => $notification['checked_at'],
 				'submission_count_30d'       => $this->get_form_success_count( $key, 30 ),
 			);
 		}
@@ -4744,6 +4797,7 @@ class SiteAssure_Form_Auditor {
 			$runtime['last_notification_check_at'] = $now;
 			$runtime['notification_status']        = $notification['status'];
 			$runtime['notification_message']       = $notification['message'];
+			$runtime['notification_reason']        = isset( $notification['reason'] ) ? sanitize_key( $notification['reason'] ) : '';
 			$runtime['notification_count']         = isset( $notification['count'] ) ? absint( $notification['count'] ) : 0;
 			$runtime = $this->merge_presence_result( $form['key'], $runtime, $presence, $now );
 			$runtime['last_challenge_check_at']    = $now;
@@ -4948,6 +5002,14 @@ class SiteAssure_Form_Auditor {
 		}
 		$test_values = $this->build_synthetic_cf7_data( $form );
 		if ( is_wp_error( $test_values ) ) {
+			if ( 'siteassure_cf7_quiz' === $test_values->get_error_code() ) {
+				return array(
+					'status'  => 'unknown',
+					'message' => __( 'This form uses a quiz challenge, so its notification handoff cannot be tested reliably inside WordPress. A controlled browser test can verify the live form instead.', 'site-assurance' ),
+					'count'   => 0,
+					'reason'  => 'quiz_challenge',
+				);
+			}
 			return array( 'status' => 'warning', 'message' => $test_values->get_error_message(), 'count' => 0 );
 		}
 
@@ -5355,7 +5417,7 @@ class SiteAssure_Form_Auditor {
 	/** Normalize a Contact Form 7 tag into the browser runner's field kinds. */
 	private function normalize_cf7_browser_field_kind( $type ) {
 		$type = rtrim( sanitize_key( $type ), '*' );
-		if ( in_array( $type, array( 'textarea', 'email', 'tel', 'number', 'url', 'date', 'time', 'hidden', 'select', 'radio', 'checkbox' ), true ) ) {
+		if ( in_array( $type, array( 'textarea', 'email', 'tel', 'number', 'url', 'date', 'time', 'hidden', 'select', 'radio', 'checkbox', 'quiz' ), true ) ) {
 			return $type;
 		}
 		if ( in_array( $type, array( 'acceptance' ), true ) ) {
@@ -5538,9 +5600,10 @@ class SiteAssure_Form_Auditor {
 	 * Build safe synthetic values for Contact Form 7 validation.
 	 *
 	 * @param WPCF7_ContactForm $form Form object.
+	 * @param bool               $allow_browser_profile Allow browser-only fields in a controlled-test profile.
 	 * @return array|WP_Error
 	 */
-	private function build_synthetic_cf7_data( $form, $allow_file_profile = false ) {
+	private function build_synthetic_cf7_data( $form, $allow_browser_profile = false ) {
 		if ( ! method_exists( $form, 'scan_form_tags' ) ) {
 			return new WP_Error( 'siteassure_cf7_tags', __( 'The form fields could not be inspected safely.', 'site-assurance' ) );
 		}
@@ -5561,11 +5624,11 @@ class SiteAssure_Form_Auditor {
 				continue;
 			}
 
-			if ( $required && 'file' === $type && ! $allow_file_profile ) {
+			if ( $required && 'file' === $type && ! $allow_browser_profile ) {
 				return new WP_Error( 'siteassure_cf7_file', __( 'This form requires a file upload, so the automatic local validation check is skipped to avoid creating files.', 'site-assurance' ) );
 			}
 			if ( 'file' === $type ) {
-				$data[ $tag->name ] = $allow_file_profile ? 'siteassure-upload' : '';
+				$data[ $tag->name ] = $allow_browser_profile ? 'siteassure-upload' : '';
 				continue;
 			}
 
@@ -5608,7 +5671,13 @@ class SiteAssure_Form_Auditor {
 					$value = '1';
 					break;
 				case 'quiz':
-					return new WP_Error( 'siteassure_cf7_quiz', __( 'This form uses a quiz challenge, so the automatic local validation check is skipped rather than creating an unreliable result.', 'site-assurance' ) );
+					if ( ! $allow_browser_profile ) {
+						return new WP_Error( 'siteassure_cf7_quiz', __( 'This form uses a quiz challenge, so the automatic local validation check is skipped rather than creating an unreliable result.', 'site-assurance' ) );
+					}
+					// The cloud browser reads and solves supported arithmetic from the
+					// rendered form. This placeholder is never used as the answer.
+					$value = '0';
+					break;
 				case 'hidden':
 					$value = $first ? $first : 'siteassure-test';
 					break;

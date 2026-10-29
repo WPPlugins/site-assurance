@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.87
+Stable tag: 0.21.88
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -100,6 +100,11 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 
 == Changelog ==
 
+= 0.21.88 =
+* Treat Contact Form 7 quiz challenges as unavailable for local notification-handoff testing instead of reporting a form warning.
+* Include CF7 quiz controls in signed controlled-test profiles so the cloud browser can answer supported rendered arithmetic questions.
+* Use a successful controlled cloud handoff as the effective result when the local provider check is unavailable.
+
 = 0.21.87 =
 * Correct a PHP parse error in the cloud command completion handler introduced in the 0.21.86 package.
 
@@ -164,6 +169,9 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 * Earlier release notes are retained in changelog.txt.
 
 == Upgrade Notice ==
+
+= 0.21.88 =
+Prevents CF7 quiz fields from creating false local handoff warnings and enables controlled browser verification with cloud 0.24.165.
 
 = 0.21.87 =
 Corrects the PHP parse error in 0.21.86 while retaining its form-inactivity synchronization fixes.
