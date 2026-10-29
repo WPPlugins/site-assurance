@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.84
+Stable tag: 0.21.87
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -100,6 +100,17 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 
 == Changelog ==
 
+= 0.21.87 =
+* Correct a PHP parse error in the cloud command completion handler introduced in the 0.21.86 package.
+
+= 0.21.86 =
+* Run and immediately synchronize a fresh assurance scan when a cloud form-inactivity reminder is disabled, changed, or restarted.
+* Prevent a form-setting command from reporting completion while its updated scan result remains queued locally.
+
+= 0.21.85 =
+* Deliver a cloud-requested assurance scan to SiteAssure Cloud before acknowledging its command.
+* Identify the exact cloud scan run in the command completion so the customer app can wait for the refreshed score and findings.
+
 = 0.21.84 =
 * Report short-lived server hostname and server-address inputs in connected heartbeats so SiteAssure Cloud can coordinate security-challenge recovery across related sites.
 * Document that the service immediately converts hosting identity inputs to a keyed fingerprint and does not retain the source values.
@@ -153,6 +164,15 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 * Earlier release notes are retained in changelog.txt.
 
 == Upgrade Notice ==
+
+= 0.21.87 =
+Corrects the PHP parse error in 0.21.86 while retaining its form-inactivity synchronization fixes.
+
+= 0.21.86 =
+Clears stale no-submission score adjustments immediately when their reminder is disabled or restarted from SiteAssure Cloud.
+
+= 0.21.85 =
+Keeps cloud-requested scan completion synchronized with the exact uploaded result so the refreshed score is not briefly stale.
 
 = 0.21.81 =
 Adds adaptive cloud verification of outgoing WordPress email. Cloud release 0.24.156 and migration 0079 are required for the new automatic check.

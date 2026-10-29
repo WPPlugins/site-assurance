@@ -2396,26 +2396,65 @@ class SiteAssure_Cloud {
 						? $this->apply_cloud_monitor_setting( $command_payload ) : $this->send_remote_monitors() );
 				break;
 			case 'run_scan':
-				$result = $this->scanner->run( 'cloud_command' );
+				$result = $this->run_and_sync_cloud_command_scan( array( 'command_type' => 'run_scan' ) );
 				break;
 			default:
 				$result = new WP_Error( 'command_not_supported', __( 'This plugin version does not support the requested cloud command.', 'site-assurance' ) );
 				break;
 		}
 
-		$payload = is_wp_error( $result ) ? array(
-			'status' => 'failed',
-			'error'  => wp_html_excerpt( sanitize_text_field( $result->get_error_message() ), 500, '…' ),
-		) : array(
-			'status' => 'completed',
-			'result' => ( ( 'heartbeat' === $command_type && 'probe_public_access' === ( isset( $command_payload['operation'] ) ? sanitize_key( $command_payload['operation'] ) : '' ) )
-				|| ( 'sync_remote_monitors' === $command_type && in_array( ( isset( $command_payload['operation'] ) ? sanitize_key( $command_payload['operation'] ) : '' ), array( 'accept_content_baseline', 'confirm_update_fatal' ), true ) ) ) && is_array( $result )
-				? $result : array( 'completed_at' => $this->iso_now(), 'command_type' => $command_type ),
-		);
+		$command_operation      = isset( $command_payload['operation'] ) ? sanitize_key( $command_payload['operation'] ) : '';
+		$include_command_result = 'run_scan' === $command_type
+			|| ( 'sync_forms' === $command_type && in_array( $command_operation, array( 'update_inactivity_days', 'reset_inactivity_timer' ), true ) )
+			|| ( 'heartbeat' === $command_type && 'probe_public_access' === $command_operation )
+			|| ( 'sync_remote_monitors' === $command_type && in_array( $command_operation, array( 'accept_content_baseline', 'confirm_update_fatal' ), true ) );
+		if ( is_wp_error( $result ) ) {
+			$payload = array(
+				'status' => 'failed',
+				'error'  => wp_html_excerpt( sanitize_text_field( $result->get_error_message() ), 500, '…' ),
+			);
+		} else {
+			$command_result = array( 'completed_at' => $this->iso_now(), 'command_type' => $command_type );
+			if ( $include_command_result && is_array( $result ) ) {
+				$command_result = $result;
+			}
+			$payload        = array(
+				'status' => 'completed',
+				'result' => $command_result,
+			);
+		}
 		$completion = $this->signed_request( 'POST', 'commands/' . rawurlencode( $command_id ) . '/complete', $payload );
 		if ( ! is_wp_error( $completion ) ) {
 			$this->mark_success( 'last_command_at' );
 		}
+	}
+
+	/** Run a local command scan and prove its cloud delivery before acknowledgement. */
+	private function run_and_sync_cloud_command_scan( $completion = array() ) {
+		$scan = $this->scanner->run( 'cloud_command' );
+		if ( is_wp_error( $scan ) ) {
+			return $scan;
+		}
+		if ( empty( $scan['id'] ) ) {
+			return new WP_Error( 'cloud_scan_not_saved', __( 'The assurance scan completed, but WordPress could not save its result.', 'site-assurance' ) );
+		}
+		$scan_run_id = $this->scan_run_id( $scan );
+		$delivery    = $this->flush_outbox( true );
+		if ( ! in_array( $scan_run_id, $delivery['delivered_run_ids'], true ) ) {
+			return new WP_Error(
+				'cloud_scan_sync_pending',
+				__( 'The assurance scan completed locally, but its result could not be synchronized with SiteAssure Cloud yet. The result remains queued for delivery.', 'site-assurance' )
+			);
+		}
+		return array_merge(
+			is_array( $completion ) ? $completion : array(),
+			array(
+				'scan_run_id'   => $scan_run_id,
+				'local_scan_id' => absint( $scan['id'] ),
+				'score'         => max( 0, min( 100, absint( isset( $scan['score'] ) ? $scan['score'] : 0 ) ) ),
+				'completed_at'  => ! empty( $scan['completed_at'] ) ? sanitize_text_field( $scan['completed_at'] ) : $this->iso_now(),
+			)
+		);
 	}
 
 	/** Remove an inactive or unavailable protected plugin by its exact saved basename. */
@@ -2646,7 +2685,9 @@ class SiteAssure_Cloud {
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
-		return array( 'updated' => true, 'form_key' => $form_key, 'inactivity_days' => $days );
+		return $this->run_and_sync_cloud_command_scan(
+			array( 'updated' => true, 'form_key' => $form_key, 'inactivity_days' => $days )
+		);
 	}
 
 	/** Persist only newer cloud-acknowledged reminder resets for tracked forms. */
@@ -2681,9 +2722,9 @@ class SiteAssure_Cloud {
 			return new WP_Error( 'cloud_form_reset_invalid', __( 'The no-submission reminder reset could not be verified.', 'site-assurance' ) );
 		}
 		$this->apply_cloud_inactivity_resets( array( array( 'form_key' => $key, 'reset_at' => $at ) ) );
-		$scan = $this->scanner->run( 'cloud_command' );
-		if ( is_wp_error( $scan ) ) return $scan;
-		return array( 'updated' => true, 'form_key' => $key, 'inactivity_reset_at' => $at );
+		return $this->run_and_sync_cloud_command_scan(
+			array( 'updated' => true, 'form_key' => $key, 'inactivity_reset_at' => $at )
+		);
 	}
 
 	/**
@@ -2816,33 +2857,52 @@ class SiteAssure_Cloud {
 		}
 	}
 
-	/** Deliver queued reports with bounded retries. */
+	/**
+	 * Deliver queued reports with bounded retries.
+	 *
+	 * @return array Delivery summary keyed by scan run identifier.
+	 */
 	public function flush_outbox( $force = false ) {
+		$summary = array(
+			'delivered_run_ids' => array(),
+			'failed_run_ids'    => array(),
+			'remaining_run_ids' => array(),
+		);
 		if ( ! $this->is_reporting_active() ) {
-			return;
+			return $summary;
 		}
 		$outbox = $this->get_outbox();
 		if ( ! $outbox ) {
 			$this->save_outbox( array() );
-			return;
+			return $summary;
 		}
 
 		$remaining = array();
 		$now       = time();
 		foreach ( $outbox as $item ) {
-			if ( empty( $item['payload'] ) || empty( $item['type'] ) ) {
+			if ( empty( $item['payload'] ) || ! is_array( $item['payload'] ) || empty( $item['type'] ) ) {
 				continue;
 			}
+			$run_id = isset( $item['payload']['run_id'] ) ? sanitize_text_field( $item['payload']['run_id'] ) : '';
 			if ( ! $force && ! empty( $item['next_attempt'] ) && absint( $item['next_attempt'] ) > $now ) {
 				$remaining[] = $item;
+				if ( $run_id ) {
+					$summary['remaining_run_ids'][] = $run_id;
+				}
 				continue;
 			}
 			$result = $this->signed_post( sanitize_key( $item['type'] ), $item['payload'] );
 			if ( ! is_wp_error( $result ) ) {
 				$this->mark_success( 'last_scan_report_at' );
+				if ( $run_id ) {
+					$summary['delivered_run_ids'][] = $run_id;
+				}
 				continue;
 			}
 			if ( ! $this->is_retryable_error( $result ) ) {
+				if ( $run_id ) {
+					$summary['failed_run_ids'][] = $run_id;
+				}
 				$this->logger->log_event(
 					'cloud_report_rejected',
 					'warning',
@@ -2856,6 +2916,11 @@ class SiteAssure_Cloud {
 			if ( $item['attempts'] < 6 ) {
 				$item['next_attempt'] = $now + min( 6 * HOUR_IN_SECONDS, (int) pow( 2, $item['attempts'] ) * 5 * MINUTE_IN_SECONDS );
 				$remaining[] = $item;
+				if ( $run_id ) {
+					$summary['remaining_run_ids'][] = $run_id;
+				}
+			} elseif ( $run_id ) {
+				$summary['failed_run_ids'][] = $run_id;
 			}
 		}
 		$this->save_outbox( $remaining );
@@ -2863,6 +2928,7 @@ class SiteAssure_Cloud {
 			$next = min( array_map( static function( $item ) { return absint( $item['next_attempt'] ); }, $remaining ) );
 			wp_schedule_single_event( max( time() + 60, $next ), 'siteassure_cloud_flush' );
 		}
+		return $summary;
 	}
 
 
@@ -3130,6 +3196,13 @@ class SiteAssure_Cloud {
 		);
 	}
 
+	/** Return the stable cloud identifier for one saved local scan. */
+	private function scan_run_id( $scan ) {
+		$completed = ! empty( $scan['completed_at'] ) ? $scan['completed_at'] : $this->iso_now();
+		$run_id    = sprintf( 'wp-%s-%s', absint( isset( $scan['id'] ) ? $scan['id'] : 0 ), preg_replace( '/[^0-9]/', '', $completed ) );
+		return substr( $run_id, 0, 100 );
+	}
+
 	/** Normalize one local scan to the v1 cloud contract. */
 	private function scan_payload( $scan, $source ) {
 		$completed = ! empty( $scan['completed_at'] ) ? $scan['completed_at'] : $this->iso_now();
@@ -3212,7 +3285,7 @@ class SiteAssure_Cloud {
 			'settings_change' => 'system',
 		);
 		$trigger = isset( $trigger_map[ $source ] ) ? $trigger_map[ $source ] : 'system';
-		$run_id  = sprintf( 'wp-%s-%s', absint( isset( $scan['id'] ) ? $scan['id'] : 0 ), preg_replace( '/[^0-9]/', '', $completed ) );
+		$run_id  = $this->scan_run_id( $scan );
 
 		$payload = array(
 			'run_id'         => substr( $run_id, 0, 100 ),

@@ -3,6 +3,17 @@ SiteAssure development release history
 Earlier development build notes are retained here for reference.
 See readme.txt for the current release summary.
 
+= 0.21.87 =
+* Correct a PHP parse error in the cloud command completion handler introduced in the 0.21.86 package.
+
+= 0.21.86 =
+* Run and immediately synchronize a fresh assurance scan when a cloud form-inactivity reminder is disabled, changed, or restarted.
+* Prevent a form-setting command from reporting completion while its updated scan result remains queued locally.
+
+= 0.21.85 =
+* Deliver a cloud-requested assurance scan to SiteAssure Cloud before acknowledging its command.
+* Identify the exact cloud scan run in the command completion so the customer app can wait for the refreshed score and findings.
+
 = 0.21.84 =
 * Report short-lived server hostname and server-address inputs in connected heartbeats so SiteAssure Cloud can coordinate security-challenge recovery across related sites.
 * Document that the service immediately converts hosting identity inputs to a keyed fingerprint and does not retain the source values.
