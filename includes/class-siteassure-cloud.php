@@ -2396,7 +2396,10 @@ class SiteAssure_Cloud {
 						? $this->apply_cloud_monitor_setting( $command_payload ) : $this->send_remote_monitors() );
 				break;
 			case 'run_scan':
-				$result = $this->run_and_sync_cloud_command_scan( array( 'command_type' => 'run_scan' ) );
+				$operation = isset( $command_payload['operation'] ) ? sanitize_key( $command_payload['operation'] ) : '';
+				$result = 'plugin_assisted_form_transaction' === $operation
+					? $this->run_plugin_assisted_form_transaction( $command_payload )
+					: $this->run_and_sync_cloud_command_scan( array( 'command_type' => 'run_scan' ) );
 				break;
 			default:
 				$result = new WP_Error( 'command_not_supported', __( 'This plugin version does not support the requested cloud command.', 'site-assurance' ) );
@@ -2427,6 +2430,79 @@ class SiteAssure_Cloud {
 		if ( ! is_wp_error( $completion ) ) {
 			$this->mark_success( 'last_command_at' );
 		}
+	}
+
+	/** Run one authenticated, update-specific form notification transaction. */
+	private function run_plugin_assisted_form_transaction( $payload ) {
+		$credentials    = $this->get_credentials();
+		$transaction_id = isset( $payload['transaction_id'] ) ? sanitize_text_field( $payload['transaction_id'] ) : '';
+		$site_id        = isset( $payload['site_id'] ) ? sanitize_text_field( $payload['site_id'] ) : '';
+		$provider       = isset( $payload['provider'] ) ? sanitize_key( $payload['provider'] ) : '';
+		$form_key       = isset( $payload['form_key'] ) ? sanitize_text_field( $payload['form_key'] ) : '';
+		$form_id        = isset( $payload['form_id'] ) ? absint( $payload['form_id'] ) : 0;
+		$inbox          = isset( $payload['inbox_address'] ) ? sanitize_email( $payload['inbox_address'] ) : '';
+		$expires_at     = isset( $payload['expires_at'] ) ? sanitize_text_field( $payload['expires_at'] ) : '';
+		$expires        = $expires_at ? strtotime( $expires_at ) : false;
+		if ( empty( $credentials['site_id'] ) || ! $site_id || ! hash_equals( (string) $credentials['site_id'], $site_id )
+			|| ! $transaction_id || strlen( $transaction_id ) > 100 || ! preg_match( '/^pft_[a-f0-9]{32}$/D', $transaction_id )
+			|| ! in_array( $provider, array( 'contact_form_7', 'wpforms', 'gravity_forms' ), true )
+			|| ! $form_key || ! $form_id || ! $inbox || ! is_email( $inbox )
+			|| ! $expires || $expires < time() - 60 || $expires > time() + ( 2 * HOUR_IN_SECONDS ) ) {
+			return new WP_Error( 'plugin_assisted_transaction_invalid', __( 'The plugin-assisted form transaction could not be authenticated.', 'site-assurance' ) );
+		}
+
+		$matched = false;
+		foreach ( $this->form_auditor->get_forms() as $form ) {
+			$key = isset( $form['key'] ) ? sanitize_text_field( $form['key'] ) : '';
+			$id  = isset( $form['id'] ) ? absint( $form['id'] ) : 0;
+			if ( $key && hash_equals( $form_key, $key ) && $id === $form_id && ! empty( $form['tracked'] ) ) {
+				$matched = true;
+				break;
+			}
+		}
+		if ( ! $matched ) {
+			return new WP_Error( 'plugin_assisted_form_unavailable', __( 'The requested tracked form is no longer available on this website.', 'site-assurance' ) );
+		}
+
+		$cache_key = 'siteassure_plugin_form_' . substr( hash( 'sha256', $transaction_id ), 0, 32 );
+		$cached    = get_transient( $cache_key );
+		if ( is_array( $cached ) ) {
+			return $cached;
+		}
+		if ( 'running' === $cached ) {
+			return new WP_Error( 'plugin_assisted_transaction_running', __( 'This plugin-assisted form transaction is already running.', 'site-assurance' ) );
+		}
+		set_transient( $cache_key, 'running', 15 * MINUTE_IN_SECONDS );
+
+		$result = $this->form_auditor->run_plugin_assisted_form_transaction(
+			array(
+				'run_id'            => $transaction_id,
+				'provider'          => $provider,
+				'form_id'           => $form_id,
+				'form_key'          => $form_key,
+				'inbox_address'     => $inbox,
+				'scenario'          => 'standard',
+				'request_transport' => 'server_side_command',
+			)
+		);
+		if ( ! is_array( $result ) ) {
+			delete_transient( $cache_key );
+			return new WP_Error( 'plugin_assisted_transaction_failed', __( 'The form provider did not return a transaction result.', 'site-assurance' ) );
+		}
+		$result = array_merge(
+			$result,
+			array(
+				'operation'           => 'plugin_assisted_form_transaction',
+				'transaction_id'      => $transaction_id,
+				'provider'            => $provider,
+				'form_key'            => $form_key,
+				'form_id'             => $form_id,
+				'browser_test_result' => 'not_verified',
+				'completed_at'        => $this->iso_now(),
+			)
+		);
+		set_transient( $cache_key, $result, 2 * HOUR_IN_SECONDS );
+		return $result;
 	}
 
 	/** Run a local command scan and prove its cloud delivery before acknowledgement. */

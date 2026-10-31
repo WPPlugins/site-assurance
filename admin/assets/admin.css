@@ -4603,6 +4603,22 @@ body[class*="site-assurance"] #wpfooter {
     gap: 14px;
 }
 
+.siteassure-form-picker__footer > span {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.siteassure-form-picker__limit {
+    color: var(--sa-muted);
+    font-size: 11px;
+}
+
+[data-form-monitor-limit-message].is-limit-reached {
+    color: var(--sa-critical);
+    font-weight: 650;
+}
+
 @media (max-width: 700px) {
     .siteassure-form-picker {
         padding: 12px;

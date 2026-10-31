@@ -585,7 +585,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 	 * @param array $inputs Validated API input values.
 	 * @return array
 	 */
-	private function run_notification_handoff_check( $form_id, $inputs ) {
+	private function run_notification_handoff_check( $form_id, $inputs, $deliver = false ) {
 		if ( ! is_callable( array( 'GFAPI', 'get_form' ) ) || ! is_callable( array( 'GFAPI', 'send_notifications' ) ) ) {
 			return array( 'status' => 'unknown', 'message' => __( 'The installed Gravity Forms version does not expose the notification API required for handoff testing.', 'site-assurance' ), 'count' => 0 );
 		}
@@ -620,14 +620,34 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 			}
 		}
 
-		if ( ! $this->manager->begin_notification_handoff_test( $this->get_id(), $form_id ) ) {
+		$intercept_started = false;
+		if ( ! $deliver && ! $this->manager->begin_notification_handoff_test( $this->get_id(), $form_id ) ) {
 			return array( 'status' => 'unknown', 'message' => __( 'Another notification handoff check was already running.', 'site-assurance' ), 'count' => 0 );
 		}
+		$intercept_started = ! $deliver;
 		add_filter( 'gform_is_asynchronous_notifications_enabled', '__return_false', PHP_INT_MAX );
 		$result = array( 'status' => 'unknown', 'message' => __( 'Gravity Forms notification handoff could not be verified.', 'site-assurance' ), 'count' => 0 );
 		try {
 			$notification_ids = GFAPI::send_notifications( $form, $entry, 'form_submission' );
+			if ( $deliver ) {
+				$cloud_result = $this->manager->get_cloud_form_test_result();
+				$successes    = absint( isset( $cloud_result['mail_successes'] ) ? $cloud_result['mail_successes'] : 0 );
+				$failures     = absint( isset( $cloud_result['mail_failures'] ) ? $cloud_result['mail_failures'] : 0 );
+				$result['count'] = $successes + $failures;
+				if ( is_wp_error( $notification_ids ) ) {
+					$result['status']  = 'critical';
+					$result['message'] = $notification_ids->get_error_message();
+				} elseif ( $successes > 0 && 0 === $failures ) {
+					$result['status']  = 'pass';
+					$result['message'] = __( 'Gravity Forms processed the synthetic notification and WordPress accepted its delivery to the independent SiteAssure mailbox.', 'site-assurance' );
+				} else {
+					$result['status']  = 'warning';
+					$result['message'] = __( 'Gravity Forms did not complete a successful WordPress mail handoff for the plugin-assisted transaction.', 'site-assurance' );
+				}
+				return $result;
+			}
 			$intercept        = $this->manager->end_notification_handoff_test();
+			$intercept_started = false;
 			$result['count']  = $intercept['count'];
 			if ( is_wp_error( $notification_ids ) ) {
 				$result['status']  = 'critical';
@@ -650,13 +670,26 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 				$result['message'] = __( 'No enabled Gravity Forms submission notification matched the test values. Review notification events and conditional logic.', 'site-assurance' );
 			}
 		} catch ( Throwable $exception ) {
-			$this->manager->end_notification_handoff_test();
+			if ( $intercept_started ) {
+				$this->manager->end_notification_handoff_test();
+			}
 			$result['status']  = 'critical';
 			$result['message'] = sprintf( /* translators: %s: error message. */ __( 'Gravity Forms notification handoff could not complete: %s', 'site-assurance' ), sanitize_text_field( $exception->getMessage() ) );
 		} finally {
 			remove_filter( 'gform_is_asynchronous_notifications_enabled', '__return_false', PHP_INT_MAX );
 		}
 		return $result;
+	}
+
+	/** Deliver one cloud-authorized notification to the SiteAssure inbox. */
+	public function run_plugin_assisted_transaction( $form_id ) {
+		$input_build = $this->build_validation_inputs( absint( $form_id ) );
+		if ( is_wp_error( $input_build ) ) {
+			return array( 'status' => 'warning', 'message' => $input_build->get_error_message(), 'count' => 0 );
+		}
+		$inputs = isset( $input_build['inputs'] ) && is_array( $input_build['inputs'] ) ? $input_build['inputs'] : array();
+		$inputs = $this->manager->prepare_gravity_forms_antispam_inputs( $inputs );
+		return $this->run_notification_handoff_check( $form_id, $inputs, true );
 	}
 
 	/**

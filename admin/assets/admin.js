@@ -1025,6 +1025,56 @@
 (() => {
     'use strict';
 
+    const enforceFormMonitorLimit = (checkbox) => {
+        const container = checkbox.closest('[data-form-monitor-limit]');
+        if (!container || !checkbox.checked) return true;
+        const limit = Number(container.dataset.formMonitorLimit || 5);
+        const selected = container.querySelectorAll('[data-form-picker-checkbox]:checked');
+        if (selected.length <= limit) return true;
+        checkbox.checked = false;
+        const message = container.querySelector('[data-form-monitor-limit-message]');
+        if (message) {
+            message.textContent = `You can monitor up to ${limit} forms per website. Deselect one form before choosing another.`;
+            message.classList.add('is-limit-reached');
+        }
+        document.dispatchEvent(new CustomEvent('siteassure:form-limit-updated'));
+        return false;
+    };
+
+    const reflectExistingSelection = (container) => {
+        const limit = Number(container.dataset.formMonitorLimit || 5);
+        const count = container.querySelectorAll('[data-form-picker-checkbox]:checked').length;
+        const exceeded = count > limit;
+        const message = container.querySelector('[data-form-monitor-limit-message]');
+        if (message) {
+            message.dataset.defaultText ||= message.textContent;
+            message.textContent = exceeded
+                ? `${count} forms are currently selected. Deselect forms until ${limit} or fewer remain before saving.`
+                : message.dataset.defaultText;
+            message.classList.toggle('is-limit-reached', exceeded);
+        }
+        const form = container.closest('form');
+        form?.querySelectorAll('button[type="submit"], input[type="submit"]').forEach((button) => {
+            button.disabled = exceeded;
+        });
+    };
+
+    document.addEventListener('change', (event) => {
+        const checkbox = event.target.closest?.('[data-form-picker-checkbox]');
+        if (!checkbox) return;
+        const container = checkbox.closest('[data-form-monitor-limit]');
+        if (enforceFormMonitorLimit(checkbox) && container) reflectExistingSelection(container);
+    });
+    document.querySelectorAll('[data-form-monitor-limit]').forEach(reflectExistingSelection);
+    document.addEventListener('siteassure:form-inventory-updated', () => {
+        document.querySelectorAll('[data-form-monitor-limit]').forEach(reflectExistingSelection);
+    });
+})();
+
+
+(() => {
+    'use strict';
+
     const picker = document.querySelector('[data-form-picker]');
     const openButton = document.querySelector('[data-open-form-picker]');
     if (!picker || !openButton) return;
@@ -1098,6 +1148,7 @@
         if (event.target.closest('.siteassure-form-picker__placements a')) event.stopPropagation();
     });
     document.addEventListener('siteassure:form-inventory-updated', () => { updateSelectionCount(); filterItems(); });
+    document.addEventListener('siteassure:form-limit-updated', updateSelectionCount);
     search?.addEventListener('input', filterItems);
     document.addEventListener('keydown', (event) => {
         if (!picker.hidden && event.key === 'Escape') close();

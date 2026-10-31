@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.88
+Stable tag: 0.21.90
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -38,6 +38,8 @@ Free, Pro and Agency cloud plans have different monitoring, schedule, history an
 Browser visibility checks do not submit forms. Eligible controlled form transactions require an administrator to start a test or enable its schedule. They submit generated test values through the supported provider, reroute test notifications to a unique SiteAssure receiving address, and suppress supported CRM, opt-in, webhook, registration and other downstream actions for that signed request. Temporary provider entries are removed where controlled storage is supported. Results identify actions that were suppressed rather than tested. Unsupported actions can make a form ineligible. Production CAPTCHA challenges are not solved as a human.
 
 Formidable user-registration tests suppress registration and its dependent notifications and instead send a separate WordPress mail-transport probe. Elementor Atomic Forms require a supported version and Email action. Divi Email Opt-in/Signup modules are excluded. Pure opt-in forms without an independently verifiable email action remain visibility-only. Custom integrations can behave differently; complete a successful manual test before scheduling recurring tests.
+
+After a relevant protected-plugin update, connected versions can also run a plugin-assisted notification transaction for Contact Form 7, WPForms and Gravity Forms. It uses synthetic values inside WordPress, suppresses non-mail actions, reroutes every notification recipient to a unique SiteAssure inbox and requires independent receipt before the server-side result passes. This supporting result is separate from public browser verification and never counts as a passed browser form test.
 
 The cloud WooCommerce journey checks products, cart, checkout and gateway controls without placing orders or attempting payments. Gateways that show payment controls only after Place Order cannot be fully verified. Up to three checkout profiles can cover different products, locations, currencies or gateway combinations. An optional least-privilege Assurance Test User requires administrator approval. HTTP Basic Authentication credentials can be supplied for protected staging sites.
 
@@ -99,6 +101,16 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.21.90 =
+* Add cloud-authorized plugin-assisted post-update form transactions for Contact Form 7, WPForms and Gravity Forms.
+* Build provider notifications from synthetic values, suppress non-mail actions, and reroute every test recipient to a unique SiteAssure verification inbox.
+* Cache completed command results so a cloud acknowledgement retry cannot send the same test notification twice.
+* Safely answer configured Contact Form 7 quiz fields during plugin-assisted processing; public browser verification remains independent.
+
+= 0.21.89 =
+* Limit form monitoring to five selected forms per website, including clear picker guidance and server-side enforcement.
+* Prevent a sixth form selection and require older over-limit selections to be reduced before settings can be saved.
 
 = 0.21.88 =
 * Treat Contact Form 7 quiz challenges as unavailable for local notification-handoff testing instead of reporting a form warning.
@@ -169,6 +181,9 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 * Earlier release notes are retained in changelog.txt.
 
 == Upgrade Notice ==
+
+= 0.21.89 =
+Enforces the five-form per-site monitoring limit used by cloud 0.24.170 and explains the limit before form settings are saved.
 
 = 0.21.88 =
 Prevents CF7 quiz fields from creating false local handoff warnings and enables controlled browser verification with cloud 0.24.165.

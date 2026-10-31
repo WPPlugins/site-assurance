@@ -3,6 +3,16 @@ SiteAssure development release history
 Earlier development build notes are retained here for reference.
 See readme.txt for the current release summary.
 
+= 0.21.90 =
+* Add cloud-authorized plugin-assisted post-update form transactions for Contact Form 7, WPForms and Gravity Forms.
+* Build provider notifications from synthetic values, suppress non-mail actions, and reroute every test recipient to a unique SiteAssure verification inbox.
+* Cache completed command results so a cloud acknowledgement retry cannot send the same test notification twice.
+* Safely answer configured Contact Form 7 quiz fields during plugin-assisted processing; public browser verification remains independent.
+
+= 0.21.89 =
+* Limit form monitoring to five selected forms per website, including clear picker guidance and server-side enforcement.
+* Prevent a sixth form selection and require older over-limit selections to be reduced before settings can be saved.
+
 = 0.21.88 =
 * Treat Contact Form 7 quiz challenges as unavailable for local notification-handoff testing instead of reporting a form warning.
 * Include CF7 quiz controls in signed controlled-test profiles so the cloud browser can answer supported rendered arithmetic questions.

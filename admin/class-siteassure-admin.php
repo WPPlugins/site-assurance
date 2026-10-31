@@ -710,7 +710,12 @@ class SiteAssure_Admin {
 			$tracked = isset( $_POST['tracked_forms'] ) && is_array( $_POST['tracked_forms'] )
 				? array_values( array_unique( array_filter( siteassure_sanitize_request( wp_unslash( $_POST['tracked_forms'] ), 'text_list' ) ) ) ) // phpcs:ignore WordPress.Security.NonceVerification.Missing
 				: array();
-			$settings['tracked_forms']                       = array_values( array_intersect( $tracked, $available_keys ) );
+			$tracked = array_values( array_intersect( $tracked, $available_keys ) );
+			$selection_was_limited = count( $tracked ) > SiteAssure_Utils::FORM_MONITOR_LIMIT;
+			$settings['tracked_forms']                       = array_slice( $tracked, 0, SiteAssure_Utils::FORM_MONITOR_LIMIT );
+			if ( $selection_was_limited ) {
+				$this->set_settings_notice( 'error', __( 'A maximum of five forms can be monitored on one website. The first five selections were kept.', 'site-assurance' ) );
+			}
 			$settings['form_monitor_urls'] = $this->posted_form_monitor_preferences( $settings['tracked_forms'], $settings );
 			$settings['tracked_cf7_forms']                   = array();
 			foreach ( $settings['tracked_forms'] as $form_key ) {
@@ -1300,7 +1305,7 @@ class SiteAssure_Admin {
 				<section class="siteassure-onboarding__panel siteassure-card"><span class="siteassure-eyebrow"><?php esc_html_e( 'Step 4', 'site-assurance' ); ?></span><h1><?php esc_html_e( 'Choose forms to track', 'site-assurance' ); ?></h1><p><?php esc_html_e( 'Select the forms whose availability and submission activity matter to the business. Opt-in-only forms can be tracked for visibility and real activity, but are not submitted by controlled cloud tests. Published pages are scanned to locate forms before you choose what to monitor. Each form appears once with its known locations.', 'site-assurance' ); ?></p>
 					<?php if ( $has_forms ) { $this->onboarding_form_discovery_panel(); } ?>
 					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="siteassure-onboarding-form"><input type="hidden" name="action" value="siteassure_onboarding_save"><input type="hidden" name="onboarding_step" value="forms"><?php wp_nonce_field( 'siteassure_onboarding_save' ); ?>
-						<div class="siteassure-onboarding-provider-list"><?php $this->form_discovery_inventory( $groups, (array) $settings['tracked_forms'], $settings ); ?></div>
+						<div class="siteassure-onboarding-provider-list" data-form-monitor-limit="<?php echo esc_attr( SiteAssure_Utils::FORM_MONITOR_LIMIT ); ?>"><?php $this->form_discovery_inventory( $groups, (array) $settings['tracked_forms'], $settings ); ?><p class="siteassure-muted" data-form-monitor-limit-message aria-live="polite"><?php echo esc_html( sprintf( /* translators: %d: maximum tracked forms per website. */ __( 'Choose up to %d forms on this website.', 'site-assurance' ), SiteAssure_Utils::FORM_MONITOR_LIMIT ) ); ?></p></div>
 						<div class="siteassure-field"><label><?php esc_html_e( 'Default no-submission alert', 'site-assurance' ); ?></label><select name="form_inactivity_days_global"><?php foreach ( array( 0 => __( 'Disabled', 'site-assurance' ), 3 => __( 'After 3 days', 'site-assurance' ), 7 => __( 'After 7 days', 'site-assurance' ), 14 => __( 'After 14 days', 'site-assurance' ), 30 => __( 'After 30 days', 'site-assurance' ) ) as $days => $label ) : ?><option value="<?php echo esc_attr( $days ); ?>" <?php selected( absint( $settings['form_inactivity_days_global'] ), $days ); ?>><?php echo esc_html( $label ); ?></option><?php endforeach; ?></select></div>
 						<div class="siteassure-onboarding__actions"><a class="siteassure-text-button" href="<?php echo esc_url( add_query_arg( array( 'page' => 'site-assurance-onboarding', 'step' => 'plugins' ), admin_url( 'admin.php' ) ) ); ?>"><?php esc_html_e( 'Back', 'site-assurance' ); ?></a><button class="siteassure-button siteassure-button--primary" type="submit"><?php esc_html_e( 'Continue', 'site-assurance' ); ?></button></div></form>
 				</section>
@@ -1642,6 +1647,11 @@ class SiteAssure_Admin {
 		$tracked = array_values( array_intersect( $tracked, $available_keys ) );
 
 		$tracked = array_values( array_unique( $tracked ) );
+		if ( count( $tracked ) > SiteAssure_Utils::FORM_MONITOR_LIMIT ) {
+			$this->set_settings_notice( 'error', __( 'A maximum of five forms can be monitored on one website. Deselect forms until five or fewer remain, then save again.', 'site-assurance' ) );
+			wp_safe_redirect( admin_url( 'admin.php?page=site-assurance-forms' ) );
+			exit;
+		}
 
 		$settings                                        = SiteAssure_Utils::get_settings();
 		$previous_settings                               = $settings;
@@ -2688,13 +2698,13 @@ class SiteAssure_Admin {
 					<?php endforeach; ?>
 
 
-					<div class="siteassure-form-picker" data-form-picker hidden aria-hidden="true">
+					<div class="siteassure-form-picker" data-form-picker data-form-monitor-limit="<?php echo esc_attr( SiteAssure_Utils::FORM_MONITOR_LIMIT ); ?>" hidden aria-hidden="true">
 						<div class="siteassure-form-picker__backdrop" data-close-form-picker></div>
 						<div class="siteassure-form-picker__dialog" role="dialog" aria-modal="true" aria-labelledby="siteassure-form-picker-title">
 							<div class="siteassure-form-picker__header"><div><span class="siteassure-eyebrow"><?php esc_html_e( 'Form inventory', 'site-assurance' ); ?></span><h2 id="siteassure-form-picker-title"><?php esc_html_e( 'Select forms to monitor', 'site-assurance' ); ?></h2><p><?php esc_html_e( 'Choose only the forms that matter to this website. Forms marked visibility and activity only can be monitored, but SiteAssure will not spend a browser session submitting them.', 'site-assurance' ); ?></p></div><button type="button" class="siteassure-form-picker__close" data-close-form-picker aria-label="<?php esc_attr_e( 'Close form list', 'site-assurance' ); ?>">&times;</button></div>
 							<div class="siteassure-form-picker__search"><label for="siteassure-form-picker-search"><?php esc_html_e( 'Search forms', 'site-assurance' ); ?></label><input id="siteassure-form-picker-search" type="search" placeholder="<?php esc_attr_e( 'Search by form name, provider, page, or URL', 'site-assurance' ); ?>" data-form-picker-search></div>
 							<div class="siteassure-form-picker__list" data-form-picker-list><?php $this->form_discovery_inventory( $groups, $selected_form_keys, $settings ); ?></div>
-							<div class="siteassure-form-picker__footer"><span data-form-picker-selection-count><?php echo esc_html( sprintf( /* translators: %d: form count. */ _n( '%d form selected', '%d forms selected', count( $selected_form_keys ), 'site-assurance' ), count( $selected_form_keys ) ) ); ?></span><div><button type="button" class="siteassure-text-button" data-close-form-picker><?php esc_html_e( 'Cancel', 'site-assurance' ); ?></button><button type="submit" class="siteassure-button siteassure-button--primary"><?php esc_html_e( 'Save tracked forms', 'site-assurance' ); ?></button></div></div>
+							<div class="siteassure-form-picker__footer"><span><span data-form-picker-selection-count><?php echo esc_html( sprintf( /* translators: %d: form count. */ _n( '%d form selected', '%d forms selected', count( $selected_form_keys ), 'site-assurance' ), count( $selected_form_keys ) ) ); ?></span><small class="siteassure-form-picker__limit" data-form-monitor-limit-message aria-live="polite"><?php echo esc_html( sprintf( /* translators: %d: maximum tracked forms per website. */ __( 'Maximum %d per website', 'site-assurance' ), SiteAssure_Utils::FORM_MONITOR_LIMIT ) ); ?></small></span><div><button type="button" class="siteassure-text-button" data-close-form-picker><?php esc_html_e( 'Cancel', 'site-assurance' ); ?></button><button type="submit" class="siteassure-button siteassure-button--primary"><?php esc_html_e( 'Save tracked forms', 'site-assurance' ); ?></button></div></div>
 						</div>
 					</div>
 

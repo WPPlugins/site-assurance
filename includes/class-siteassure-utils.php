@@ -14,6 +14,9 @@ class SiteAssure_Utils {
 	/** Maximum checkout contexts per website, including the default profile. */
 	const CHECKOUT_PROFILE_LIMIT = 3;
 
+	/** Maximum forms that can be selected for monitoring on one website. */
+	const FORM_MONITOR_LIMIT = 5;
+
 	/**
 	 * Sanitize a flat collection without accepting nested values as strings.
 	 *
