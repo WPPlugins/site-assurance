@@ -730,100 +730,6 @@ class SiteAssure_Form_Auditor {
 		);
 	}
 
-	/**
-	 * Run a cloud-authorized provider notification transaction inside WordPress.
-	 *
-	 * This intentionally does not claim public-page or browser verification. The
-	 * provider builds a notification from synthetic values, all recipients are
-	 * rerouted to the transaction-specific SiteAssure inbox, and non-mail actions
-	 * remain suppressed by the same request-scoped controls as browser tests.
-	 *
-	 * @param array $context Authenticated cloud command context.
-	 * @return array
-	 */
-	public function run_plugin_assisted_form_transaction( $context ) {
-		$context  = is_array( $context ) ? $context : array();
-		$provider = sanitize_key( isset( $context['provider'] ) ? $context['provider'] : '' );
-		$form_id  = isset( $context['form_id'] ) ? $context['form_id'] : 0;
-		$supported = array( 'contact_form_7', 'wpforms', 'gravity_forms' );
-		if ( ! in_array( $provider, $supported, true ) ) {
-			return array(
-				'processing_status'   => 'unsupported',
-				'mail_handoff_status' => 'unknown',
-				'mail_successes'      => 0,
-				'mail_failures'       => 0,
-				'response_code'       => 'provider_unsupported',
-				'response_message'    => __( 'This form provider does not expose a safe plugin-assisted notification transaction.', 'site-assurance' ),
-				'evidence'            => array( 'provider_processing' => 'unsupported' ),
-			);
-		}
-
-		$authorized = 'contact_form_7' === $provider
-			? $this->authorize_cloud_cf7_test( $context )
-			: ( 'wpforms' === $provider
-				? $this->authorize_cloud_wpforms_test( $context )
-				: $this->authorize_cloud_gravity_forms_test( $context ) );
-		if ( ! $authorized ) {
-			return array(
-				'processing_status'   => 'failed',
-				'mail_handoff_status' => 'unknown',
-				'mail_successes'      => 0,
-				'mail_failures'       => 0,
-				'response_code'       => 'authorization_failed',
-				'response_message'    => __( 'The plugin-assisted form transaction could not be authorized.', 'site-assurance' ),
-				'evidence'            => array( 'provider_processing' => 'not_started' ),
-			);
-		}
-
-		$provider_result = array( 'status' => 'critical', 'message' => __( 'The provider transaction did not complete.', 'site-assurance' ), 'count' => 0 );
-		try {
-			if ( 'contact_form_7' === $provider ) {
-				$provider_result = $this->run_cf7_notification_handoff_check( array( 'id' => absint( $form_id ) ), true );
-			} elseif ( 'wpforms' === $provider ) {
-				$adapter = $this->get_adapter( 'wpforms' );
-				$provider_result = is_object( $adapter ) && method_exists( $adapter, 'run_plugin_assisted_transaction' )
-					? $adapter->run_plugin_assisted_transaction( absint( $form_id ) )
-					: array( 'status' => 'unknown', 'message' => __( 'WPForms plugin-assisted processing is unavailable.', 'site-assurance' ), 'count' => 0 );
-			} else {
-				$adapter = $this->get_adapter( 'gravityforms' );
-				$provider_result = is_object( $adapter ) && method_exists( $adapter, 'run_plugin_assisted_transaction' )
-					? $adapter->run_plugin_assisted_transaction( absint( $form_id ) )
-					: array( 'status' => 'unknown', 'message' => __( 'Gravity Forms plugin-assisted processing is unavailable.', 'site-assurance' ), 'count' => 0 );
-			}
-			$cloud_result = $this->get_cloud_form_test_result();
-			$passed       = 'pass' === sanitize_key( isset( $provider_result['status'] ) ? $provider_result['status'] : '' );
-			$successes    = absint( isset( $cloud_result['mail_successes'] ) ? $cloud_result['mail_successes'] : 0 );
-			$failures     = absint( isset( $cloud_result['mail_failures'] ) ? $cloud_result['mail_failures'] : 0 );
-			$handoff      = $failures > 0 ? 'failed' : ( $successes > 0 ? 'passed' : 'unknown' );
-			$evidence     = isset( $cloud_result['evidence'] ) && is_array( $cloud_result['evidence'] ) ? $cloud_result['evidence'] : array();
-			$evidence['provider_processing'] = $passed ? 'passed' : 'failed';
-			$evidence['provider_notification_count'] = absint( isset( $provider_result['count'] ) ? $provider_result['count'] : 0 );
-			return array(
-				'processing_status'   => $passed ? 'passed' : 'failed',
-				'mail_handoff_status' => $handoff,
-				'mail_successes'      => $successes,
-				'mail_failures'       => $failures,
-				'response_code'       => $passed ? 'plugin_assisted_mail_accepted' : 'plugin_assisted_processing_failed',
-				'response_message'    => wp_html_excerpt( sanitize_text_field( isset( $provider_result['message'] ) ? $provider_result['message'] : '' ), 1000, '…' ),
-				'evidence'            => $evidence,
-			);
-		} catch ( Throwable $error ) {
-			return array(
-				'processing_status'   => 'failed',
-				'mail_handoff_status' => 'failed',
-				'mail_successes'      => 0,
-				'mail_failures'       => 1,
-				'response_code'       => 'plugin_assisted_exception',
-				'response_message'    => wp_html_excerpt( sanitize_text_field( $error->getMessage() ), 1000, '…' ),
-				'evidence'            => array( 'provider_processing' => 'failed' ),
-			);
-		} finally {
-			$this->cloud_form_test_context = array();
-			$this->synthetic_test_running  = false;
-			$this->synthetic_test_form_id  = 0;
-		}
-	}
-
 	/** Return bounded, content-free metadata for uploads received by the signed request. */
 	private function summarize_authorized_cloud_uploads( $files ) {
 		$out = array();
@@ -5085,7 +4991,7 @@ class SiteAssure_Form_Auditor {
 	 * @param array $form_data Form inventory row.
 	 * @return array
 	 */
-	private function run_cf7_notification_handoff_check( $form_data, $deliver = false ) {
+	private function run_cf7_notification_handoff_check( $form_data ) {
 		if ( ! class_exists( 'WPCF7_ContactForm' ) || ! class_exists( 'WPCF7_Submission' ) || ! class_exists( 'WPCF7_Mail' ) ) {
 			return array( 'status' => 'unknown', 'message' => __( 'Contact Form 7 does not expose the classes required for notification handoff testing.', 'site-assurance' ), 'count' => 0 );
 		}
@@ -5150,7 +5056,7 @@ class SiteAssure_Form_Auditor {
 			if ( 'mail_sent' !== $submission_status ) {
 				$result['status']  = in_array( $submission_status, array( 'validation_failed', 'acceptance_missing', 'spam', 'aborted' ), true ) ? 'warning' : 'critical';
 				$result['message'] = __( 'Contact Form 7 could not prepare a valid notification from the test values, so no mail handoff was attempted.', 'site-assurance' );
-			} elseif ( ! $deliver && ! $this->begin_notification_handoff_test( 'cf7', $form_data['id'] ) ) {
+			} elseif ( ! $this->begin_notification_handoff_test( 'cf7', $form_data['id'] ) ) {
 				$result['message'] = __( 'Another notification handoff check was already running.', 'site-assurance' );
 			} else {
 				$mail = (array) $form->prop( 'mail' );
@@ -5158,17 +5064,6 @@ class SiteAssure_Form_Auditor {
 				$mail_2 = (array) $form->prop( 'mail_2' );
 				if ( ! empty( $mail_2['active'] ) ) {
 					WPCF7_Mail::send( $mail_2, 'mail_2' );
-				}
-				if ( $deliver ) {
-					$cloud_result = $this->get_cloud_form_test_result();
-					$successes    = absint( isset( $cloud_result['mail_successes'] ) ? $cloud_result['mail_successes'] : 0 );
-					$failures     = absint( isset( $cloud_result['mail_failures'] ) ? $cloud_result['mail_failures'] : 0 );
-					$result['count'] = $successes + $failures;
-					$result['status'] = $successes > 0 && 0 === $failures ? 'pass' : 'warning';
-					$result['message'] = $successes > 0 && 0 === $failures
-						? __( 'Contact Form 7 processed the synthetic notification and WordPress accepted its delivery to the independent SiteAssure mailbox.', 'site-assurance' )
-						: __( 'Contact Form 7 did not complete a successful WordPress mail handoff for the plugin-assisted transaction.', 'site-assurance' );
-					return $result;
 				}
 				$intercept = $this->end_notification_handoff_test();
 				$result['count'] = $intercept['count'];
@@ -5776,29 +5671,12 @@ class SiteAssure_Form_Auditor {
 					$value = '1';
 					break;
 				case 'quiz':
-					if ( $allow_browser_profile ) {
-						// The cloud browser reads and solves the rendered question. This
-						// placeholder is replaced before the public form is submitted.
-						$value = '0';
-						break;
+					if ( ! $allow_browser_profile ) {
+						return new WP_Error( 'siteassure_cf7_quiz', __( 'This form uses a quiz challenge, so the automatic local validation check is skipped rather than creating an unreliable result.', 'site-assurance' ) );
 					}
-					$quiz_answers = isset( $tag->pipes ) && is_object( $tag->pipes ) && method_exists( $tag->pipes, 'collect_afters' )
-						? (array) $tag->pipes->collect_afters() : array();
-					$answer = $quiz_answers ? (string) reset( $quiz_answers ) : '';
-					if ( '' === $answer ) {
-						foreach ( isset( $tag->raw_values ) ? (array) $tag->raw_values : array() as $raw_quiz ) {
-							$parts = explode( '|', (string) $raw_quiz, 2 );
-							if ( 2 === count( $parts ) && '' !== trim( $parts[1] ) ) {
-								$answer = trim( $parts[1] );
-								break;
-							}
-						}
-					}
-					if ( '' === $answer ) {
-						return new WP_Error( 'siteassure_cf7_quiz', __( 'The Contact Form 7 quiz answer could not be prepared safely for the plugin-assisted transaction.', 'site-assurance' ) );
-					}
-					$value = $answer;
-					$data[ '_wpcf7_quiz_answer_' . $tag->name ] = wp_hash( $answer, 'wpcf7_quiz' );
+					// The cloud browser reads and solves supported arithmetic from the
+					// rendered form. This placeholder is never used as the answer.
+					$value = '0';
 					break;
 				case 'hidden':
 					$value = $first ? $first : 'siteassure-test';

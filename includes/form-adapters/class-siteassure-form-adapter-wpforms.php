@@ -663,7 +663,7 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 	 * @param array $form Normalized form record.
 	 * @return array
 	 */
-	private function run_notification_handoff_check( $form, $deliver = false ) {
+	private function run_notification_handoff_check( $form ) {
 		$post = get_post( absint( $form['id'] ) );
 		if ( ! $post || 'wpforms' !== $post->post_type ) {
 			return array( 'status' => 'critical', 'message' => __( 'WPForms could not load this form for notification handoff testing.', 'site-assurance' ), 'count' => 0 );
@@ -701,29 +701,15 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 		$property_state = $this->set_process_test_state( $process, $fields, $form_data );
 		$result = array( 'status' => 'unknown', 'message' => __( 'WPForms notification handoff could not be verified.', 'site-assurance' ), 'count' => 0 );
 
-		$intercept_started = false;
-		if ( ! $deliver && ! $this->manager->begin_notification_handoff_test( $this->get_id(), $form['id'] ) ) {
+		if ( ! $this->manager->begin_notification_handoff_test( $this->get_id(), $form['id'] ) ) {
 			$this->restore_process_test_state( $process, $property_state );
 			return array( 'status' => 'unknown', 'message' => __( 'Another notification handoff check was already running.', 'site-assurance' ), 'count' => 0 );
 		}
-		$intercept_started = ! $deliver;
 
 		add_filter( 'wpforms_tasks_entry_emails_trigger_send_same_process', '__return_true', PHP_INT_MAX );
 		try {
 			$method->invoke( $process, $fields, $entry, $form_data );
-			if ( $deliver ) {
-				$cloud_result = $this->manager->get_cloud_form_test_result();
-				$successes    = absint( isset( $cloud_result['mail_successes'] ) ? $cloud_result['mail_successes'] : 0 );
-				$failures     = absint( isset( $cloud_result['mail_failures'] ) ? $cloud_result['mail_failures'] : 0 );
-				$result['count'] = $successes + $failures;
-				$result['status'] = $successes > 0 && 0 === $failures ? 'pass' : 'warning';
-				$result['message'] = $successes > 0 && 0 === $failures
-					? __( 'WPForms processed the synthetic notification and WordPress accepted its delivery to the independent SiteAssure mailbox.', 'site-assurance' )
-					: __( 'WPForms did not complete a successful WordPress mail handoff for the plugin-assisted transaction.', 'site-assurance' );
-				return $result;
-			}
 			$intercept       = $this->manager->end_notification_handoff_test();
-			$intercept_started = false;
 			$result['count'] = $intercept['count'];
 			if ( $intercept['count'] > 0 && 0 === $intercept['invalid'] ) {
 				$result['status']  = 'pass';
@@ -740,9 +726,7 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 				$result['message'] = __( 'WPForms did not hand an enabled notification to WordPress mail processing. Conditional notification rules may not match the test values.', 'site-assurance' );
 			}
 		} catch ( Throwable $exception ) {
-			if ( $intercept_started ) {
-				$this->manager->end_notification_handoff_test();
-			}
+			$this->manager->end_notification_handoff_test();
 			$result['status']  = 'unknown';
 			$result['message'] = sprintf( /* translators: %s: error message. */ __( 'Notification handoff testing is not compatible with this WPForms version: %s', 'site-assurance' ), sanitize_text_field( $exception->getMessage() ) );
 		} finally {
@@ -751,16 +735,6 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 		}
 
 		return $result;
-	}
-
-	/** Deliver one cloud-authorized notification to the SiteAssure inbox. */
-	public function run_plugin_assisted_transaction( $form_id ) {
-		foreach ( $this->get_forms() as $form ) {
-			if ( absint( isset( $form['id'] ) ? $form['id'] : 0 ) === absint( $form_id ) ) {
-				return $this->run_notification_handoff_check( $form, true );
-			}
-		}
-		return array( 'status' => 'critical', 'message' => __( 'WPForms could not load the requested form for plugin-assisted testing.', 'site-assurance' ), 'count' => 0 );
 	}
 
 	/** @return object|null */
