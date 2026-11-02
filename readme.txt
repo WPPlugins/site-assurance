@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.91
+Stable tag: 0.21.92
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,18 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.21.92 =
+* Show an animated saving dialog when saving tracked forms or form assurance settings, and prevent duplicate saves.
+* Show a New Form Detected popup with a top-right close control and centered Review forms action when a new public placement is discovered.
+* Discover placements after page changes and with a six-hour background sweep; send form names and page locations to the existing notification recipients.
+* Establish a silent baseline on upgrade, remember reviewed notices per administrator, and avoid duplicate discovery alerts.
+* Preserve standard Elementor upload links and attachments during controlled form tests while keeping external actions suppressed.
+* Verify each Elementor test upload, respect configured file-size and file-count limits, and safely remove the exact test files after notification processing.
+* Include WPForms field ID zero and compound Name fields, and use an international sample for Smart Phone fields.
+* Preserve native WPForms Pro entry storage, reroute notifications before SMTP replacements process them, and ignore stale mailer objects in handoff diagnostics.
+* Support current and legacy WPForms cleanup services, delete controlled entries through the native internal API, and verify ownership and removal with clear cleanup results.
+* Honor Contact Form 7 no-submission reminder resets, refresh cached tracking settings immediately, and preserve real submission history.
 
 = 0.21.91 =
 * Prepare controlled form tests directly on signed form-test wakes without waiting for unrelated operator commands.

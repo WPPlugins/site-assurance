@@ -38,6 +38,7 @@ class SiteAssure_Plugin {
 	 * @var SiteAssure_Form_Auditor
 	 */
 	public $form_auditor;
+	private $form_discovery;
 
 	/**
 	 * Protected capability monitor.
@@ -87,6 +88,8 @@ class SiteAssure_Plugin {
 		$this->scanner->set_cloud( $this->cloud );
 		$this->form_auditor->set_cloud( $this->cloud );
 		$this->notifier->set_cloud( $this->cloud );
+		$this->form_discovery = new SiteAssure_Form_Discovery( $this->form_auditor, $this->notifier, $this->cloud );
+		$this->form_discovery->register();
 		$this->fatal_assurance = new SiteAssure_Fatal_Assurance( $this->scanner, $this->notifier, $this->cloud );
 		$this->fatal_assurance->register();
 
@@ -102,7 +105,7 @@ class SiteAssure_Plugin {
 		$rest->register();
 
 		if ( is_admin() ) {
-			$admin = new SiteAssure_Admin( $this->logger, $this->scanner, $this->form_auditor, $this->capabilities, $this->cloud );
+			$admin = new SiteAssure_Admin( $this->logger, $this->scanner, $this->form_auditor, $this->capabilities, $this->cloud, $this->form_discovery );
 			$admin->register();
 		}
 
@@ -155,6 +158,12 @@ class SiteAssure_Plugin {
 	 */
 	public function maybe_upgrade() {
 		$installed = (string) get_option( 'siteassure_version', '0.0.0' );
+		// Unpublished development builds were consolidated into the next SVN release.
+		// Keep the upgrade marker current so later public upgrades are not skipped.
+		if ( '0.21.92' === SITEASSURE_VERSION && in_array( $installed, array( '0.21.93', '0.21.94', '0.21.95' ), true ) ) {
+			update_option( 'siteassure_version', SITEASSURE_VERSION, false );
+			return;
+		}
 		if ( ! version_compare( $installed, SITEASSURE_VERSION, '<' ) ) {
 			return;
 		}

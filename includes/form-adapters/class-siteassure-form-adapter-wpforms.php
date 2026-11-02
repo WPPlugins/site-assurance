@@ -131,7 +131,7 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 	public function begin_notification_mail( $email, $fields, $entry, $form_data, $notification_id ) {
 		$form_id = isset( $form_data['id'] ) ? absint( $form_data['id'] ) : 0;
 		if ( $form_id && $this->manager->is_cloud_wpforms_test_running() ) {
-			return $email;
+			return $this->manager->reroute_authorized_wpforms_email_atts( $email, $form_id );
 		}
 		if ( $form_id ) {
 			$title = isset( $form_data['settings']['form_title'] ) ? $form_data['settings']['form_title'] : get_the_title( $form_id );
@@ -241,9 +241,13 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 			if ( ! is_array( $field ) ) {
 				continue;
 			}
-			$field_id = isset( $field['id'] ) ? absint( $field['id'] ) : 0;
+			// WPForms numbers fields from zero; a missing ID is different from ID 0.
+			if ( ! isset( $field['id'] ) || ! ( is_int( $field['id'] ) || is_string( $field['id'] ) ) || ! preg_match( '/^[0-9]+$/D', (string) $field['id'] ) ) {
+				continue;
+			}
+			$field_id = absint( $field['id'] );
 			$type     = isset( $field['type'] ) ? sanitize_key( $field['type'] ) : 'text';
-			if ( ! $field_id || in_array( $type, array( 'html', 'content', 'divider', 'layout', 'captcha', 'pagebreak' ), true ) ) {
+			if ( in_array( $type, array( 'html', 'content', 'divider', 'layout', 'captcha', 'pagebreak' ), true ) ) {
 				continue;
 			}
 			$required = ! empty( $field['required'] );
@@ -548,6 +552,11 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 			return sanitize_email( $inbox_address );
 		}
 		if ( 'phone' === $type ) {
+			// Smart Phone detects a country from the browser location. An explicit
+			// country code keeps this synthetic number valid on overseas runners.
+			if ( isset( $field['format'] ) && 'smart' === $field['format'] ) {
+				return '+14165550142';
+			}
 			return '416-555-0142';
 		}
 		if ( 'number' === $type ) {

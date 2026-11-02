@@ -26,6 +26,41 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 	/** Request-scoped replacement objects keyed by their Atomic action type. */
 	private $atomic_isolated_action_objects = array();
 
+	/** Native upload field instance retained only during the signed request. */
+	private $cloud_upload_handler = null;
+
+	/** Keep Elementor's native file-to-email mapping without restoring extensions. */
+	public function capture_cloud_upload_handler() {
+		global $wp_filter;
+		$hook = isset( $wp_filter['elementor_pro/forms/process'] ) ? $wp_filter['elementor_pro/forms/process'] : null;
+		foreach ( is_object( $hook ) && isset( $hook->callbacks ) ? $hook->callbacks : array() as $callbacks ) {
+			foreach ( $callbacks as $entry ) {
+				$callback = isset( $entry['function'] ) ? $entry['function'] : null;
+				if ( ! is_array( $callback ) || ! is_object( $callback[0] ) || 'set_file_fields_values' !== $callback[1]
+					|| 'ElementorPro\\Modules\\Forms\\Fields\\Upload' !== get_class( $callback[0] ) || ! defined( 'ELEMENTOR_PRO_PATH' ) ) continue;
+				$method = new ReflectionMethod( $callback[0], 'set_file_fields_values' );
+				$source = realpath( $method->getFileName() );
+				$native = realpath( ELEMENTOR_PRO_PATH . 'modules/forms/fields/upload.php' );
+				if ( $source && $native && $source === $native ) {
+					$this->cloud_upload_handler = $callback[0];
+				}
+			}
+		}
+	}
+
+	/** Restore only native file mapping, then verify every exercised upload field. */
+	public function process_cloud_uploads( $record, $ajax_handler = null ) {
+		if ( ! $this->manager->is_cloud_elementor_forms_test_running() || $this->manager->is_cloud_elementor_atomic_test_running() ) return;
+		if ( ! is_object( $record ) || ! method_exists( $record, 'get_form_settings' ) || ! $this->manager->is_cloud_elementor_forms_test_running( (string) $record->get_form_settings( 'id' ) ) ) return;
+		if ( $this->cloud_upload_handler ) {
+			$this->cloud_upload_handler->set_file_fields_values( $record, $ajax_handler );
+		}
+		if ( ! $this->manager->record_elementor_cloud_uploads( $record, (bool) $this->cloud_upload_handler )
+			&& is_object( $ajax_handler ) && method_exists( $ajax_handler, 'add_error' ) ) {
+			$ajax_handler->add_error( '_siteassure_upload', __( 'SiteAssure could not confirm processing of every controlled file upload.', 'site-assurance' ) );
+		}
+	}
+
 	/** Return the adapter identifier. */
 	public function get_id() {
 		return 'elementor';
@@ -227,7 +262,6 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 
 	/** Record the beginning of a real or authorized Elementor submission. */
 	public function begin_real_submission( $record, $ajax_handler = null ) {
-		unset( $ajax_handler );
 		$id = $this->record_id( $record );
 		if ( ! $id ) {
 			return;
@@ -239,6 +273,9 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 				: array();
 			$this->manager->record_elementor_cloud_processing_started( $id, $record, $this->describe_actions( $actions ) );
 			$this->lock_cloud_test_post_process_hooks();
+			// WP_Hook may not revisit callbacks added while this hook is cleared.
+			// Native field processing already ran, so complete its file mapping now.
+			$this->process_cloud_uploads( $record, $ajax_handler );
 			return;
 		}
 
@@ -273,6 +310,7 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 	 * first generic process callback, before Elementor evaluates submit actions.
 	 */
 	private function lock_cloud_test_post_process_hooks() {
+		$this->capture_cloud_upload_handler();
 		foreach ( array( 'elementor_pro/forms/process', 'elementor_pro/forms/actions/after_run', 'elementor_pro/forms/mail_sent', 'elementor_pro/forms/new_record', 'cfdb_submit' ) as $hook ) {
 			remove_all_actions( $hook );
 		}
@@ -490,11 +528,15 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 				$extensions = preg_split( '/[\s,|]+/', strtolower( is_array( $raw ) ? implode( ',', $raw ) : (string) $raw ) );
 				$profile_field['value'] = '';
 				$profile_field['values'] = array();
+				$multiple = ! empty( $field['allow_multiple_upload'] );
+				$max_files = $multiple && ! empty( $field['max_files'] ) ? max( 1, min( 3, absint( $field['max_files'] ) ) ) : ( $multiple ? 3 : 1 );
+				$max_size = ! empty( $field['file_sizes'] ) && is_numeric( $field['file_sizes'] ) ? (int) floor( (float) $field['file_sizes'] * MB_IN_BYTES ) : wp_max_upload_size();
+				$max_size = max( 1, min( 25 * MB_IN_BYTES, wp_max_upload_size(), $max_size ) );
 				$profile_field['upload'] = array(
 					'allowed_extensions' => array_values( array_slice( array_unique( array_filter( array_map( 'sanitize_key', (array) $extensions ) ) ), 0, 30 ) ),
-					'allowed_mime_types' => array(), 'multiple' => ! empty( $field['allow_multiple_upload'] ),
-					'min_files' => ! empty( $field['required'] ) ? 1 : 0, 'max_files' => ! empty( $field['allow_multiple_upload'] ) ? 3 : 1,
-					'max_size_bytes' => null,
+					'allowed_mime_types' => array(), 'multiple' => $multiple,
+					'min_files' => ! empty( $field['required'] ) ? 1 : 0, 'max_files' => $max_files,
+					'max_size_bytes' => $max_size,
 				);
 			}
 			$fields[] = $profile_field;

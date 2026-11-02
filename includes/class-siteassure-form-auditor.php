@@ -188,6 +188,7 @@ class SiteAssure_Form_Auditor {
 	 * @return void
 	 */
 	public function register() {
+		add_action( 'update_option_siteassure_settings', array( $this, 'clear_form_inventory_cache' ), 10, 0 );
 		foreach ( $this->adapters as $adapter ) {
 			$adapter->register();
 		}
@@ -234,6 +235,7 @@ class SiteAssure_Form_Auditor {
 		add_filter( 'wpforms_frontend_form_data', array( $this, 'disable_wpforms_form_captcha_for_authorized_test' ), PHP_INT_MAX, 1 );
 		add_filter( 'wpforms_process_before_form_data', array( $this, 'disable_wpforms_form_captcha_for_authorized_test' ), PHP_INT_MAX, 1 );
 		add_filter( 'wpforms_process_is_block_submission_by_spam_filtering_enabled', array( $this, 'allow_authorized_wpforms_spam_test' ), PHP_INT_MAX, 1 );
+		add_filter( 'wpforms_emails_send_email_data', array( $this, 'reroute_authorized_wpforms_mail_data' ), PHP_INT_MAX, 2 );
 		add_filter( 'wpcf7_mail_components', array( $this, 'reroute_authorized_cf7_mail_components' ), PHP_INT_MAX, 3 );
 		add_filter( 'wpcf7_additional_mail', array( $this, 'suppress_authorized_cf7_additional_mail' ), PHP_INT_MAX, 2 );
 		add_filter( 'et_contact_page_email_to', array( $this, 'reroute_authorized_divi_recipient' ), PHP_INT_MAX, 1 );
@@ -509,10 +511,15 @@ class SiteAssure_Form_Auditor {
 			'entry_id'           => 0,
 			'entry_created'      => false,
 			'entry_cleanup'      => 'not_applicable',
+			'entry_cleanup_reason' => 'not_applicable',
+			'wpforms_native_entry_save_preserved' => false,
+			'wpforms_provider_recipient_rerouted' => false,
 			'upload_count'       => count( $upload_evidence ),
 			'upload_success_count' => count( $successful_uploads ),
 			'upload_evidence'    => $upload_evidence,
 			'upload_paths'       => array(),
+			'elementor_upload_sources' => 'elementor_forms' === $provider && 'elementor_atomic' !== ( $context['form_implementation'] ?? '' ) ? $this->capture_elementor_cloud_upload_sources( isset( $_FILES['form_fields'] ) ? $_FILES['form_fields'] : array() ) : array(), // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Signed test authorization already verified.
+			'elementor_upload_paths' => array(),
 			'upload_cleanup'     => $upload_evidence ? 'provider_managed' : 'not_applicable',
 			'confirmation_type'  => '',
 			'provider_result_observed_at' => '',
@@ -673,11 +680,17 @@ class SiteAssure_Form_Auditor {
 				'scenario'                         => sanitize_key( isset( $context['scenario'] ) ? $context['scenario'] : 'standard' ),
 				'entry_created'                    => ! empty( $context['entry_created'] ),
 				'entry_cleanup'                    => sanitize_key( isset( $context['entry_cleanup'] ) ? $context['entry_cleanup'] : 'not_applicable' ),
-				'upload_received'                  => ! empty( $context['upload_success_count'] ),
+				'entry_cleanup_reason'             => sanitize_key( isset( $context['entry_cleanup_reason'] ) ? $context['entry_cleanup_reason'] : 'not_reported' ),
+				'wpforms_native_entry_save_preserved' => ! empty( $context['wpforms_native_entry_save_preserved'] ),
+				'wpforms_provider_recipient_rerouted' => ! empty( $context['wpforms_provider_recipient_rerouted'] ),
+				'upload_received'                  => ! empty( $context['upload_success_count'] ) && ( ! isset( $context['elementor_uploads_verified'] ) || ! empty( $context['elementor_uploads_verified'] ) ),
 				'upload_count'                     => absint( isset( $context['upload_count'] ) ? $context['upload_count'] : 0 ),
 				'upload_success_count'             => absint( isset( $context['upload_success_count'] ) ? $context['upload_success_count'] : 0 ),
 				'uploads'                          => isset( $context['upload_evidence'] ) && is_array( $context['upload_evidence'] ) ? array_values( array_slice( $context['upload_evidence'], 0, 10 ) ) : array(),
 				'upload_cleanup'                   => sanitize_key( isset( $context['upload_cleanup'] ) ? $context['upload_cleanup'] : 'not_applicable' ),
+				'upload_expected_field_count'      => absint( $context['upload_expected_field_count'] ?? 0 ),
+				'upload_processed_field_count'     => absint( $context['upload_processed_field_count'] ?? 0 ),
+				'upload_fields'                    => isset( $context['upload_fields'] ) ? $context['upload_fields'] : array(),
 				'confirmation_type'                => sanitize_key( isset( $context['confirmation_type'] ) ? $context['confirmation_type'] : '' ),
 				'authorized_at'                    => ! empty( $context['authorized_at'] ) ? gmdate( 'Y-m-d\TH:i:s.000\Z', absint( $context['authorized_at'] ) ) : '',
 				'request_transport'                => sanitize_key( isset( $context['request_transport'] ) ? $context['request_transport'] : 'unknown' ),
@@ -763,6 +776,112 @@ class SiteAssure_Form_Auditor {
 		);
 	}
 
+	/** Fingerprint the authorized synthetic files before Elementor renames them. */
+	private function capture_elementor_cloud_upload_sources( $files ) {
+		$sources = array();
+		$captured = 0;
+		foreach ( isset( $files['name'] ) && is_array( $files['name'] ) ? $files['name'] : array() as $field => $names ) {
+			foreach ( is_array( $names ) ? $names : array( $names ) as $index => $name ) {
+				if ( $captured >= 10 ) break 2;
+				$tmp = is_array( $files['tmp_name'][ $field ] ?? null ) ? ( $files['tmp_name'][ $field ][ $index ] ?? '' ) : ( $files['tmp_name'][ $field ] ?? '' );
+				$error = is_array( $files['error'][ $field ] ?? null ) ? ( $files['error'][ $field ][ $index ] ?? UPLOAD_ERR_NO_FILE ) : ( $files['error'][ $field ] ?? UPLOAD_ERR_NO_FILE );
+				if ( UPLOAD_ERR_OK !== (int) $error || ! preg_match( '/^siteassure-test\.(?:pdf|png|jpe?g|txt|csv|doc)$/', (string) $name ) || ! is_string( $tmp ) || ! is_file( $tmp ) ) continue;
+				$size = filesize( $tmp );
+				$hash = $size > 0 && $size <= 25 * MB_IN_BYTES ? hash_file( 'sha256', $tmp ) : false;
+				if ( $hash ) {
+					$sources[ (string) $field ][] = array( 'size' => $size, 'hash' => $hash );
+					$captured++;
+				}
+			}
+		}
+		return $sources;
+	}
+
+	/** Resolve a file within WordPress uploads or its temporary directory. */
+	private function controlled_upload_realpath( $file ) {
+		if ( ! is_string( $file ) || is_link( $file ) ) return '';
+		$path = is_string( $file ) ? realpath( $file ) : false;
+		if ( ! $path || ! is_file( $path ) ) return '';
+		$uploads = wp_get_upload_dir();
+		foreach ( array( $uploads['basedir'] ?? '', get_temp_dir() ) as $root ) {
+			$root_path = $root ? realpath( $root ) : false;
+			if ( $root_path && 0 === strpos( wp_normalize_path( $path ), trailingslashit( wp_normalize_path( $root_path ) ) ) ) return wp_normalize_path( $path );
+		}
+		return '';
+	}
+
+	/** Verify per-field native processing and retain only exact authorized file paths. */
+	public function record_elementor_cloud_uploads( $record, $native_mapping ) {
+		if ( ! $this->is_cloud_elementor_forms_test_running() || $this->is_cloud_elementor_atomic_test_running()
+			|| ! is_object( $record ) || ! method_exists( $record, 'get' ) || ! method_exists( $record, 'get_form_settings' )
+			|| ! $this->is_cloud_elementor_forms_test_running( (string) $record->get_form_settings( 'id' ) ) ) return false;
+		$fields = $record->get( 'fields' );
+		$files = $record->get( 'files' );
+		$expected = $processed = $successes = 0;
+		$results = array();
+		$paths = array();
+		foreach ( (array) $fields as $id => $field ) {
+			if ( 'upload' !== ( $field['type'] ?? '' ) ) continue;
+			$expected++;
+			$matched = 0;
+			$sources = $this->cloud_form_test_context['elementor_upload_sources'][ (string) $id ] ?? array();
+			$expected_files = count( $sources );
+			$native_paths = isset( $files[ $id ]['path'] ) ? (array) $files[ $id ]['path'] : array();
+			foreach ( array_slice( $native_paths, 0, 3 ) as $file ) {
+				$path = $this->controlled_upload_realpath( $file );
+				if ( ! $path ) continue;
+				$size = filesize( $path );
+				$hash = $size > 0 && $size <= 25 * MB_IN_BYTES ? hash_file( 'sha256', $path ) : false;
+				foreach ( $sources as $index => $source ) {
+					if ( $hash && $source['size'] === $size && hash_equals( $source['hash'], $hash ) ) {
+						$paths[ $path ] = array( 'hash' => $hash, 'size' => $size );
+						unset( $sources[ $index ] );
+						$matched++;
+						break;
+					}
+				}
+			}
+			$verified = $native_mapping && $matched > 0 && $matched === count( $native_paths ) && $matched === $expected_files;
+			if ( $verified ) $processed++;
+			$successes += $matched;
+			$results[] = array( 'field' => substr( sanitize_text_field( (string) $id ), 0, 190 ), 'received' => $matched > 0, 'processed' => $verified, 'file_count' => $matched );
+		}
+		if ( ! $expected ) return true;
+		$this->cloud_form_test_context['upload_expected_field_count'] = $expected;
+		$this->cloud_form_test_context['upload_processed_field_count'] = $processed;
+		$this->cloud_form_test_context['upload_fields'] = array_slice( $results, 0, 100 );
+		$this->cloud_form_test_context['upload_success_count'] = $successes;
+		$this->cloud_form_test_context['elementor_upload_paths'] = $paths;
+		$this->cloud_form_test_context['elementor_uploads_verified'] = $expected === $processed;
+		$this->cloud_form_test_context['upload_cleanup'] = $paths ? 'scheduled' : ( $successes ? 'unverified' : 'not_applicable' );
+		if ( $paths ) add_action( 'shutdown', array( $this, 'cleanup_authorized_cloud_uploads' ), 950 );
+		if ( $expected !== $processed ) {
+			$this->cloud_form_test_context['submission_status'] = 'failed';
+			$this->cloud_form_test_context['response_code'] = 'upload_not_received';
+			$this->cloud_form_test_context['response_message'] = __( 'Elementor did not confirm processing of every controlled file upload.', 'site-assurance' );
+		}
+		return $expected === $processed;
+	}
+
+	/** Delete only native Elementor paths matched to this request's original files. */
+	private function cleanup_elementor_cloud_uploads() {
+		$paths = $this->cloud_form_test_context['elementor_upload_paths'] ?? array();
+		if ( ! $paths ) return;
+		$failed = false;
+		foreach ( $paths as $path => $source ) {
+			// Attachment-only notifications may already have removed their files.
+			if ( ! file_exists( $path ) && ! is_link( $path ) ) continue;
+			$resolved = $this->controlled_upload_realpath( $path );
+			if ( $resolved !== $path || filesize( $path ) !== $source['size'] || ! hash_equals( $source['hash'], hash_file( 'sha256', $path ) ?: '' ) ) {
+				$failed = true;
+				continue;
+			}
+			wp_delete_file( $path );
+			if ( file_exists( $path ) || is_link( $path ) ) $failed = true;
+		}
+		$this->cloud_form_test_context['upload_cleanup'] = $failed ? 'failed' : 'deleted';
+	}
+
 	/** Capture only SiteAssure fixture paths returned by WordPress's upload handler. */
 	public function record_authorized_cloud_upload_path( $upload, $context = '' ) {
 		unset( $context );
@@ -780,6 +899,7 @@ class SiteAssure_Form_Auditor {
 	/** Remove bounded SiteAssure fixtures after provider mail and entry processing. */
 	public function cleanup_authorized_cloud_uploads() {
 		if ( ! $this->is_cloud_form_test_running() ) return;
+		$this->cleanup_elementor_cloud_uploads();
 		$paths = isset( $this->cloud_form_test_context['upload_paths'] ) ? (array) $this->cloud_form_test_context['upload_paths'] : array();
 		if ( ! $paths ) return;
 		$uploads = wp_get_upload_dir();
@@ -862,6 +982,8 @@ class SiteAssure_Form_Auditor {
 		$this->cloud_form_test_context['entry_id']           = absint( $entry_id );
 		$this->cloud_form_test_context['entry_created']      = absint( $entry_id ) > 0;
 		$this->cloud_form_test_context['entry_cleanup']      = absint( $entry_id ) > 0 ? 'retained' : 'not_applicable';
+		$this->cloud_form_test_context['entry_cleanup_reason'] = absint( $entry_id ) > 0 ? 'pending' : 'not_applicable';
+		$this->cloud_form_test_context['provider_result_observed_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' );
 
 		$settings      = isset( $form_data['settings'] ) && is_array( $form_data['settings'] ) ? $form_data['settings'] : array();
 		$confirmations = isset( $settings['confirmations'] ) && is_array( $settings['confirmations'] ) ? $settings['confirmations'] : array();
@@ -874,20 +996,51 @@ class SiteAssure_Form_Auditor {
 			break;
 		}
 
-		// WPForms Pro creates a real entry before this action. Remove the synthetic
-		// entry when the installed entry service exposes its normal deletion API.
+		// WPForms Pro creates a real entry before this action. This cleanup uses
+		// the native internal-call argument, not a logged-in visitor permission.
 		if ( absint( $entry_id ) > 0 && function_exists( 'wpforms' ) ) {
 			try {
 				$app = wpforms();
-				$entries = is_object( $app ) && method_exists( $app, 'get' ) ? $app->get( 'entry' ) : ( is_object( $app ) && isset( $app->entry ) ? $app->entry : null );
-				if ( is_object( $entries ) && method_exists( $entries, 'delete' ) ) {
-					$deleted = $entries->delete( absint( $entry_id ) );
-					$this->cloud_form_test_context['entry_cleanup'] = false === $deleted ? 'failed' : 'deleted';
+				$entries = null;
+				foreach ( array( 'obj', 'get' ) as $accessor ) {
+					if ( ! is_object( $app ) || ! method_exists( $app, $accessor ) ) { continue; }
+					try { $entries = $app->{$accessor}( 'entry' ); } catch ( Throwable $exception ) { $entries = null; }
+					if ( is_object( $entries ) ) { break; }
 				}
+				if ( ! is_object( $entries ) && is_object( $app ) && isset( $app->entry ) ) { $entries = $app->entry; }
+				$this->cleanup_wpforms_controlled_entry( $entries, absint( $entry_id ), absint( $form_id ) );
 			} catch ( Throwable $exception ) {
 				$this->cloud_form_test_context['entry_cleanup'] = 'failed';
+				$this->cloud_form_test_context['entry_cleanup_reason'] = 'native_api_exception';
 			}
 		}
+	}
+
+	/** Delete only the entry returned by this authorized submission and verify removal. */
+	private function cleanup_wpforms_controlled_entry( $entries, $entry_id, $form_id ) {
+		$this->cloud_form_test_context['entry_cleanup'] = 'failed';
+		$this->cloud_form_test_context['entry_cleanup_reason'] = 'service_unavailable';
+		if ( ! $this->is_cloud_wpforms_test_running() || ! $entry_id || $entry_id !== absint( $this->cloud_form_test_context['entry_id'] ) || $form_id !== absint( $this->cloud_form_test_context['form_id'] ) ) { return; }
+		if ( ! is_object( $entries ) || ! is_callable( array( $entries, 'get' ) ) || ! is_callable( array( $entries, 'delete' ) ) ) { return; }
+		// WPForms defaults to a current-user capability check. The signed,
+		// one-time test context is the authority for this exact internal cleanup.
+		// No user role, capability filter, or global permission is changed.
+		$args = array( 'cap' => false );
+		$entry = $entries->get( $entry_id, $args );
+		if ( ! is_object( $entry ) || ! isset( $entry->entry_id, $entry->form_id ) || absint( $entry->entry_id ) !== $entry_id || absint( $entry->form_id ) !== $form_id ) {
+			$this->cloud_form_test_context['entry_cleanup_reason'] = 'entry_identity_mismatch';
+			return;
+		}
+		if ( true !== $entries->delete( $entry_id, $args ) ) {
+			$this->cloud_form_test_context['entry_cleanup_reason'] = 'native_delete_rejected';
+			return;
+		}
+		if ( null !== $entries->get( $entry_id, $args ) ) {
+			$this->cloud_form_test_context['entry_cleanup_reason'] = 'entry_still_present';
+			return;
+		}
+		$this->cloud_form_test_context['entry_cleanup'] = 'deleted';
+		$this->cloud_form_test_context['entry_cleanup_reason'] = 'verified_deleted';
 	}
 
 	/** Record that Gravity Forms passed validation and entered submission processing. */
@@ -1170,6 +1323,7 @@ class SiteAssure_Form_Auditor {
 	public function record_elementor_cloud_submission_complete( $record = null ) {
 		$id = is_object( $record ) && method_exists( $record, 'get_form_settings' ) ? sanitize_text_field( (string) $record->get_form_settings( 'id' ) ) : '';
 		if ( ! $id || ! $this->is_cloud_elementor_forms_test_running() || $id !== (string) $this->cloud_form_test_context['form_id'] ) { return; }
+		if ( isset( $this->cloud_form_test_context['elementor_uploads_verified'] ) && ! $this->cloud_form_test_context['elementor_uploads_verified'] ) return;
 
 		$configured = $this->sanitize_elementor_action_descriptors( isset( $this->cloud_form_test_context['configured_elementor_actions'] ) ? $this->cloud_form_test_context['configured_elementor_actions'] : array() );
 		$suppressed = $this->sanitize_elementor_action_descriptors( isset( $this->cloud_form_test_context['suppressed_elementor_actions'] ) ? $this->cloud_form_test_context['suppressed_elementor_actions'] : array() );
@@ -1194,6 +1348,11 @@ class SiteAssure_Form_Auditor {
 		$this->cloud_form_test_context['submission_status'] = 'passed';
 		$this->cloud_form_test_context['response_code'] = 'submitted';
 		$message = __( 'Elementor Forms accepted the controlled submission.', 'site-assurance' );
+		if ( ! empty( $this->cloud_form_test_context['elementor_uploads_verified'] ) ) {
+			$count = absint( $this->cloud_form_test_context['upload_success_count'] );
+			/* translators: %d: controlled upload files received and processed by Elementor. */
+			$message .= ' ' . sprintf( _n( '%d test file was uploaded and processed.', '%d test files were uploaded and processed.', $count, 'site-assurance' ), $count );
+		}
 		if ( $suppressed ) {
 			$labels = array_values( array_unique( wp_list_pluck( $suppressed, 'label' ) ) );
 			$list   = $this->elementor_action_label_list( $labels );
@@ -1546,17 +1705,20 @@ class SiteAssure_Form_Auditor {
 
 	/**
 	 * Suppress common WPForms integration actions while preserving core entry,
-	 * notification, and confirmation processing. These hooks are extension
-	 * points; WPForms performs entry storage and notification preparation before
-	 * wpforms_process_complete.
+	 * notification, and confirmation processing. The entry-save hook also hosts
+	 * WPForms Pro's native storage callback, which must survive the isolation.
 	 */
 	private function suppress_cloud_wpforms_test_side_effects( $runtime = false ) {
 		$form_id = absint( isset( $this->cloud_form_test_context['form_id'] ) ? $this->cloud_form_test_context['form_id'] : 0 );
 		$hooks = $runtime
-			? array( 'wpforms_process_complete' )
-			: array( 'wpforms_process_before', 'wpforms_process', 'wpforms_process_entry_save', 'wpforms_process_complete' );
+			? array( 'wpforms_process_entry_save', 'wpforms_process_entry_saved', 'wpforms_process_complete' )
+			: array( 'wpforms_process_before', 'wpforms_process', 'wpforms_process_entry_save', 'wpforms_process_entry_saved', 'wpforms_process_complete' );
 		foreach ( $hooks as $hook ) {
-			remove_all_actions( $hook );
+			if ( 'wpforms_process_entry_save' === $hook ) {
+				$this->isolate_wpforms_native_entry_save();
+			} else {
+				remove_all_actions( $hook );
+			}
 		}
 		if ( $form_id ) {
 			$form_hooks = $runtime
@@ -1574,6 +1736,30 @@ class SiteAssure_Form_Auditor {
 		if ( $runtime && ! empty( $this->cloud_form_test_context['expected_suppressed_actions'] ) ) {
 			$this->record_provider_action_suppression( $this->cloud_form_test_context['expected_suppressed_actions'], 'wpforms_process_complete' );
 		}
+	}
+
+	/** Preserve only the native Pro entry writer, not arbitrary entry-save extensions. */
+	private function isolate_wpforms_native_entry_save() {
+		global $wp_filter;
+		$hook = 'wpforms_process_entry_save';
+		$root = defined( 'WPFORMS_PLUGIN_DIR' ) ? WPFORMS_PLUGIN_DIR : ( defined( 'WPFORMS_PLUGIN_FILE' ) ? dirname( WPFORMS_PLUGIN_FILE ) : '' );
+		$native_file = $root ? realpath( rtrim( $root, '/\\' ) . '/pro/wpforms-pro.php' ) : false;
+		$preserved = array();
+		$priorities = isset( $wp_filter[ $hook ] ) && is_object( $wp_filter[ $hook ] ) && isset( $wp_filter[ $hook ]->callbacks ) ? $wp_filter[ $hook ]->callbacks : array();
+		foreach ( $priorities as $priority => $callbacks ) {
+			foreach ( $callbacks as $registered ) {
+				$callback = isset( $registered['function'] ) ? $registered['function'] : null;
+				if ( ! $native_file || ! is_array( $callback ) || count( $callback ) !== 2 || ! is_object( $callback[0] ) || 'entry_save' !== $callback[1] || ! is_callable( $callback ) ) { continue; }
+				try {
+					$method_file = ( new ReflectionMethod( $callback[0], $callback[1] ) )->getFileName();
+					if ( ! $method_file || realpath( $method_file ) !== $native_file ) { continue; }
+					$preserved[] = array( $callback, (int) $priority, isset( $registered['accepted_args'] ) ? (int) $registered['accepted_args'] : 4 );
+				} catch ( Throwable $exception ) { continue; }
+			}
+		}
+		remove_all_actions( $hook );
+		foreach ( $preserved as $registration ) { add_action( $hook, $registration[0], $registration[1], $registration[2] ); }
+		$this->cloud_form_test_context['wpforms_native_entry_save_preserved'] = ! empty( $preserved );
 	}
 
 	/**
@@ -1630,6 +1816,8 @@ class SiteAssure_Form_Auditor {
 	 * component can still invoke its hook, so its receiving callbacks are cleared.
 	 */
 	private function suppress_cloud_elementor_forms_test_side_effects() {
+		$adapter = $this->get_adapter( 'elementor' );
+		if ( is_object( $adapter ) && method_exists( $adapter, 'capture_cloud_upload_handler' ) ) $adapter->capture_cloud_upload_handler();
 		foreach ( array( 'elementor_pro/forms/process', 'elementor_pro/forms/actions/after_run', 'elementor_pro/forms/mail_sent', 'elementor_pro/forms/new_record', 'cfdb_submit' ) as $hook ) {
 			remove_all_actions( $hook );
 		}
@@ -1837,6 +2025,30 @@ class SiteAssure_Form_Auditor {
 		return $args;
 	}
 
+	/** Reroute native WPForms attributes before an SMTP plugin can replace wp_mail(). */
+	public function reroute_authorized_wpforms_email_atts( $email, $form_id ) {
+		if ( ! $this->is_cloud_wpforms_test_running() || ! is_array( $email ) || absint( $form_id ) !== absint( $this->cloud_form_test_context['form_id'] ) ) { return $email; }
+		$email['address'] = array( $this->cloud_form_test_context['inbox_address'] );
+		$email['carboncopy'] = array();
+		$email['cc'] = array();
+		$email['bcc'] = array();
+		$email['subject'] = $this->authorized_test_subject( isset( $email['subject'] ) ? $email['subject'] : '' );
+		$this->cloud_form_test_context['mail_reroute_attempted'] = true;
+		$this->cloud_form_test_context['wpforms_provider_recipient_rerouted'] = true;
+		return $email;
+	}
+
+	/** Final native WPForms mail boundary, independent of wp_mail filter support. */
+	public function reroute_authorized_wpforms_mail_data( $data, $email = null ) {
+		if ( ! $this->is_cloud_wpforms_test_running() || ! is_array( $data ) ) { return $data; }
+		$form_data = is_object( $email ) && isset( $email->form_data ) ? $email->form_data : array();
+		if ( is_array( $form_data ) && ! empty( $form_data['id'] ) && absint( $form_data['id'] ) !== absint( $this->cloud_form_test_context['form_id'] ) ) { return $data; }
+		$data = $this->reroute_authorized_cloud_test_mail( $data );
+		unset( $data['cc'], $data['bcc'], $data['carboncopy'] );
+		$this->cloud_form_test_context['wpforms_provider_recipient_rerouted'] = true;
+		return $data;
+	}
+
 	/**
 	 * Reroute Contact Form 7 before it calls wp_mail(). This provider-level hook
 	 * remains effective when an SMTP plugin replaces or short-circuits wp_mail()
@@ -1931,6 +2143,7 @@ class SiteAssure_Form_Auditor {
 		}
 
 		global $phpmailer;
+		$mail_data = is_array( $mail_data ) ? $mail_data : array();
 		$to_addresses       = array();
 		$cc_addresses       = array();
 		$bcc_addresses      = array();
@@ -1940,7 +2153,10 @@ class SiteAssure_Form_Auditor {
 		$mail_transport     = '';
 		$message_id         = '';
 
-		if ( is_object( $phpmailer ) ) {
+		// SMTP replacements can emit a success event without updating the global
+		// PHPMailer object. Ignore a previous message's object when subjects differ.
+		$mailer_matches_event = ! isset( $mail_data['subject'] ) || ( is_object( $phpmailer ) && isset( $phpmailer->Subject ) && (string) $phpmailer->Subject === (string) $mail_data['subject'] );
+		if ( is_object( $phpmailer ) && $mailer_matches_event ) {
 			try {
 				$to_addresses       = method_exists( $phpmailer, 'getToAddresses' ) ? $this->normalize_mail_diagnostic_addresses( $phpmailer->getToAddresses() ) : array();
 				$cc_addresses       = method_exists( $phpmailer, 'getCcAddresses' ) ? $this->normalize_mail_diagnostic_addresses( $phpmailer->getCcAddresses() ) : array();
@@ -3074,6 +3290,11 @@ class SiteAssure_Form_Auditor {
 			}
 		}
 		return array_values( array_unique( array_filter( $ids ) ) );
+	}
+
+	/** Keep same-request scans in sync with saved tracking, thresholds and resets. */
+	public function clear_form_inventory_cache() {
+		$this->cf7_forms_cache = null;
 	}
 
 	/**
@@ -4656,23 +4877,24 @@ class SiteAssure_Form_Auditor {
 	 * submission has been observed. This avoids treating a newly installed or
 	 * naturally low-volume form as broken.
 	 *
-	 * @param int        $form_id Form ID.
+	 * @param string|int $form_id Provider-qualified key or legacy numeric CF7 ID.
 	 * @param array|null $runtime Optional runtime.
 	 * @return array
 	 */
 	public function get_inactivity_status( $form_id, $runtime = null ) {
-		$days = $this->get_inactivity_days( $form_id );
+		$key  = $this->parse_form_key( $form_id )['key'];
+		$days = $this->get_inactivity_days( $key );
 		if ( ! $days ) {
 			return array( 'status' => 'info', 'days' => 0, 'message' => __( 'No-submission alerts are disabled.', 'site-assurance' ), 'elapsed_days' => 0 );
 		}
-		$runtime = is_array( $runtime ) ? $runtime : $this->get_form_runtime( $form_id );
+		$runtime = is_array( $runtime ) ? $runtime : $this->get_form_runtime( $key );
 		if ( empty( $runtime['last_success_at'] ) ) {
 			return array( 'status' => 'info', 'days' => $days, 'message' => __( 'Waiting for the first successful real submission before inactivity monitoring begins.', 'site-assurance' ), 'elapsed_days' => 0 );
 		}
 		$last    = mysql2date( 'U', $runtime['last_success_at'], false );
 		$settings = SiteAssure_Utils::get_settings();
 		$resets = isset( $settings['form_inactivity_resets'] ) && is_array( $settings['form_inactivity_resets'] ) ? $settings['form_inactivity_resets'] : array();
-		$reset_at = isset( $resets[ $form_id ] ) ? sanitize_text_field( $resets[ $form_id ] ) : '';
+		$reset_at = isset( $resets[ $key ] ) ? sanitize_text_field( $resets[ $key ] ) : '';
 		$reset_timestamp = $reset_at && strtotime( $reset_at ) ? strtotime( $reset_at ) : 0;
 		$reset_local = $reset_timestamp ? mysql2date( 'U', get_date_from_gmt( gmdate( 'Y-m-d H:i:s', $reset_timestamp ) ), false ) : 0;
 		$reset_active = $reset_local && $reset_local > $last;
@@ -6437,6 +6659,20 @@ class SiteAssure_Form_Auditor {
 		return $this->frontend_placement_map;
 	}
 
+	/** Read-only public placements used by background discovery notifications. */
+	public function get_detected_form_placements() { return $this->get_frontend_form_placement_map(); }
+
+	/** Start a fresh bounded sweep without interrupting an active scan. */
+	public function start_background_form_discovery() {
+		$status = $this->get_form_location_discovery_status();
+		if ( 'running' === $status['status'] ) {
+			if ( ! wp_next_scheduled( 'siteassure_discover_form_placements_batch' ) ) wp_schedule_single_event( time() + 30, 'siteassure_discover_form_placements_batch' );
+			return;
+		}
+		$this->clear_frontend_form_placement_cache( 0, true );
+		$this->initialize_form_location_discovery( 'smart' );
+	}
+
 	/**
 	 * Return discovery progress for the Forms screen.
 	 *
@@ -6539,6 +6775,7 @@ class SiteAssure_Form_Auditor {
 		$existing_map = $this->get_frontend_form_placement_map();
 		$state        = array(
 			'targets'    => $targets,
+			'initial_form_keys' => $this->located_form_keys( $existing_map ),
 			'offset'     => 0,
 			'map'        => is_array( $existing_map ) ? $existing_map : array(),
 			'mode'       => $mode,
@@ -6943,6 +7180,9 @@ class SiteAssure_Form_Auditor {
 		$targets   = array_values( (array) ( $state['targets'] ?? array() ) );
 		$offset    = max( 0, absint( $state['offset'] ?? 0 ) );
 		$map       = isset( $state['map'] ) && is_array( $state['map'] ) ? $state['map'] : array();
+		if ( ! isset( $state['initial_form_keys'] ) ) {
+			$state['initial_form_keys'] = $this->located_form_keys( $map );
+		}
 		$url_cache = get_option( 'siteassure_form_frontend_url_cache_v5', array() );
 		$url_cache = is_array( $url_cache ) ? $url_cache : array();
 		$started   = microtime( true );
@@ -7106,6 +7346,7 @@ class SiteAssure_Form_Auditor {
 		$visible_map = $this->normalize_frontend_placement_map( $map );
 		if ( ! empty( $state['complete'] ) ) {
 			$state['completed_at'] = time();
+			$state['new_form_keys'] = array_values( array_diff( $this->located_form_keys( $visible_map ), (array) $state['initial_form_keys'] ) );
 			$state['total']        = count( $targets );
 			$state['found']        = $this->count_frontend_form_placements( $visible_map );
 			unset( $state['targets'], $state['map'] );
@@ -7182,6 +7423,22 @@ class SiteAssure_Form_Auditor {
 		);
 	}
 
+	/** Distinguish located forms from inventory-only definitions and templates. */
+	private function located_form_keys( $map ) {
+		$keys = array();
+		foreach ( $this->normalize_frontend_placement_map( $map ) as $provider => $forms ) {
+			foreach ( $forms as $identifier => $placements ) {
+				foreach ( $placements as $placement ) {
+					if ( ! empty( $placement['url'] ) && empty( $placement['is_template'] ) && SiteAssure_Utils::same_site_url( $placement['url'], home_url( '/' ) ) ) {
+						$keys[] = sanitize_key( $provider ) . ':' . strtolower( (string) $identifier );
+						break;
+					}
+				}
+			}
+		}
+		return array_values( array_unique( $keys ) );
+	}
+
 	/** Count unique provider/form/page matches. */
 	private function count_frontend_form_placements( $map ) {
 		$count = 0;
@@ -7196,12 +7453,17 @@ class SiteAssure_Form_Auditor {
 	/** Format discovery state for JavaScript. */
 	private function format_form_location_discovery_response( $state ) {
 		$status = $this->get_form_location_discovery_status();
+		$new_keys = 'complete' === $status['status'] && ! empty( $state['new_form_keys'] )
+			? array_intersect( (array) $state['new_form_keys'], $this->located_form_keys( $this->get_frontend_form_placement_map() ) ) : array();
+		$status['new_form_count'] = count( $new_keys );
+		/* translators: %d: newly discovered forms that have a detected frontend location. */
+		$status['new_forms_message'] = $new_keys ? sprintf( _n( '%d new form found on your website.', '%d new forms found on your website.', count( $new_keys ), 'site-assurance' ), count( $new_keys ) ) : '';
 		$status['initial_scan_pending'] = ! get_option( 'siteassure_form_frontend_initial_discovery_v1', 0 );
 		$mode_label = 'full' === $status['mode'] ? __( 'Full discovery', 'site-assurance' ) : __( 'Smart discovery', 'site-assurance' );
 		$status['message'] = 'complete' === $status['status']
 			? sprintf( /* translators: %1$s: discovery mode label, %2$d: checked URL count, %3$d: placement count, %4$d: skipped or timed out request count. */ __( '%1$s finished: %2$d URLs checked, %3$d placements found, %4$d requests skipped or timed out.', 'site-assurance' ), $mode_label, $status['total'], $status['found'], $status['failures'] )
 			: sprintf( /* translators: %1$s: discovery mode label, %2$d: processed URL count, %3$d: total URL count. */ __( '%1$s: checking frontend URLs %2$d of %3$d.', 'site-assurance' ), $mode_label, $status['processed'], $status['total'] );
-		return $status;
+		return apply_filters( 'siteassure_form_discovery_response', $status );
 	}
 
 	/** Extract identifiers for all supported form providers from rendered HTML. */

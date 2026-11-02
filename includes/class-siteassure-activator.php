@@ -49,6 +49,9 @@ class SiteAssure_Activator {
 	 */
 	public static function deactivate() {
 		wp_clear_scheduled_hook( 'siteassure_scheduled_scan' );
+		wp_clear_scheduled_hook( 'siteassure_form_discovery_sweep' );
+		wp_clear_scheduled_hook( 'siteassure_form_discovery_notify' );
+		wp_clear_scheduled_hook( 'siteassure_form_discovery_capture_retry' );
 		wp_clear_scheduled_hook( 'siteassure_cron_heartbeat' );
 		wp_clear_scheduled_hook( 'siteassure_run_form_assurance' );
 		wp_unschedule_hook( 'siteassure_retry_form_presence' );

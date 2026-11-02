@@ -1238,6 +1238,11 @@ body[class*="site-assurance"] #wpfooter {
     flex-direction: column;
 }
 
+.siteassure-form-discovery-popup .siteassure-cloud-connection-dialog { position: relative; max-width: 440px; }
+.siteassure-form-discovery-popup [data-dismiss-form-discovery] { position: absolute; top: 12px; right: 12px; margin: 0; }
+.siteassure-form-discovery-popup .siteassure-new-form-actions { display: flex; justify-content: center; margin-top: 20px; }
+.siteassure-new-form-icon { display: flex; align-items: center; justify-content: center; width: 58px; height: 58px; margin: 0 auto 18px; border-radius: 50%; color: var(--sa-primary); background: #f3edff; }
+
 .siteassure-save-bar strong {
     color: #344054;
     font-size: 13px;
@@ -4734,3 +4739,5 @@ body[class*="site-assurance"] #wpfooter {
 .siteassure-form-picker__location label { display: grid; gap: 5px; min-width: 0; font-size: 12px; }
 .siteassure-form-picker__location input, .siteassure-form-picker__location select { width: 100%; min-width: 0; margin: 0; }
 @media (max-width: 600px) { .siteassure-form-picker__location { grid-template-columns: 1fr; } }
+
+.siteassure-form-discovery-popup[hidden] { display: none; }

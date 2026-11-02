@@ -663,16 +663,17 @@
     const refreshInventory = async () => {
         const inventories = Array.from(document.querySelectorAll('[data-form-discovery-inventory]'));
         if (!inventories.length) return;
-        const fields = new Map();
-        inventories.forEach((inventory) => inventory.querySelectorAll('input[name], select[name]').forEach((field) => {
-            fields.set(field.type === 'checkbox' ? `form:${field.value}` : field.name,
-                field.type === 'checkbox' ? field.checked : field.value);
-        }));
         const response = await fetch(window.location.href, { credentials: 'same-origin', cache: 'no-store' });
         if (!response.ok) throw new Error(labels.refreshError || 'Discovery finished, but the form list could not refresh. Save your choices before refreshing the page.');
         const updated = new DOMParser().parseFromString(await response.text(), 'text/html');
         const next = Array.from(updated.querySelectorAll('[data-form-discovery-inventory]'));
         if (next.length !== inventories.length) throw new Error(labels.listChanged || 'Discovery finished. Save your choices before refreshing the form list.');
+        // Read choices after the request so edits made while it was in flight survive.
+        const fields = new Map();
+        inventories.forEach((inventory) => inventory.querySelectorAll('input[name], select[name]').forEach((field) => {
+            fields.set(field.type === 'checkbox' ? `form:${field.value}` : field.name,
+                field.type === 'checkbox' ? field.checked : field.value);
+        }));
         inventories.forEach((inventory, index) => {
             inventory.replaceChildren(...Array.from(next[index].childNodes));
             inventory.querySelectorAll('input[name], select[name]').forEach((field) => {
@@ -718,6 +719,7 @@
             } while (state.status !== 'complete');
 
             await refreshInventory();
+            document.dispatchEvent(new CustomEvent('siteassure:form-discovery-notice', { detail: state.discovery_notice || {} }));
             if (heading && panel.dataset.completeHeading) heading.textContent = panel.dataset.completeHeading;
             if (!isFormsCard && message) message.textContent = panel.dataset.completeMessage || labels.complete || 'Discovery complete. Forms and their known locations are updated below.';
         } catch (requestError) {
@@ -741,6 +743,108 @@
     if (shouldStart) {
         window.setTimeout(() => run(false, panel.dataset.mode || 'smart'), 250);
     }
+})();
+
+(() => {
+    'use strict';
+    const config = window.SiteAssureAdmin || {};
+    const popup = document.querySelector('[data-form-discovery-popup]');
+    if (!popup) return;
+    const review = popup.querySelector('[data-review-discovered-forms]');
+    const closeButton = popup.querySelector('[data-dismiss-form-discovery]');
+    let activeId = '';
+    let previousFocus = null;
+    const opened = new Set();
+    const close = () => {
+        if (popup.hidden) return;
+        popup.hidden = true;
+        popup.setAttribute('aria-hidden', 'true');
+        document.body.classList.remove('siteassure-modal-open');
+        previousFocus?.focus?.();
+        const id = activeId;
+        activeId = '';
+        if (config.ajaxUrl && id) fetch(config.ajaxUrl, { method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+            body: new URLSearchParams({action: 'siteassure_acknowledge_form_discovery', nonce: config.nonce || '', notice_id: id}).toString()
+        }).catch(() => {});
+    };
+    const show = (notice) => {
+        if (!notice || !/^[a-f0-9]{64}$/.test(notice.id || '') || Number(notice.count) < 1 || opened.has(notice.id)) return;
+        if (document.querySelector('.siteassure-form-tracking-form')?.getAttribute('aria-busy') === 'true') return;
+        if (!document.querySelector('[data-form-picker]')?.hidden) return;
+        opened.add(notice.id);
+        activeId = notice.id;
+        previousFocus = document.activeElement;
+        popup.hidden = false;
+        popup.setAttribute('aria-hidden', 'false');
+        document.body.classList.add('siteassure-modal-open');
+        review?.focus();
+    };
+    closeButton?.addEventListener('click', close);
+    popup.addEventListener('click', (event) => { if (event.target === popup) close(); });
+    review?.addEventListener('click', () => { close(); document.querySelector('[data-open-form-picker]')?.click(); });
+    document.addEventListener('keydown', (event) => {
+        if (popup.hidden) return;
+        if (event.key === 'Escape') { event.preventDefault(); close(); }
+        if (event.key === 'Tab') {
+            if (event.shiftKey && document.activeElement === closeButton) { event.preventDefault(); review?.focus(); }
+            else if (!event.shiftKey && document.activeElement === review) { event.preventDefault(); closeButton?.focus(); }
+        }
+    });
+    document.addEventListener('siteassure:form-discovery-notice', (event) => show(event.detail));
+    window.setTimeout(() => show(config.formDiscovery?.notice), 0);
+})();
+
+(() => {
+    'use strict';
+
+    const form = document.querySelector('.siteassure-form-tracking-form');
+    const overlay = document.querySelector('[data-siteassure-form-save-overlay]');
+    if (!form || !overlay) return;
+    const labels = window.SiteAssureAdmin?.formSaving || {};
+    let saving = false;
+    let pendingFrame = null;
+    let buttons = [];
+    const reset = () => {
+        if (pendingFrame !== null) window.cancelAnimationFrame(pendingFrame);
+        pendingFrame = null;
+        saving = false;
+        form.removeAttribute('aria-busy');
+        overlay.hidden = true;
+        overlay.setAttribute('aria-hidden', 'true');
+        buttons.forEach(({ button, disabled, html }) => {
+            button.disabled = disabled;
+            button.innerHTML = html;
+        });
+        buttons = [];
+        document.dispatchEvent(new CustomEvent('siteassure:form-inventory-updated'));
+    };
+    form.addEventListener('submit', (event) => {
+        if (event.defaultPrevented || (typeof form.checkValidity === 'function' && !form.checkValidity())) return;
+        event.preventDefault();
+        if (saving) return;
+        // Retain the same limit guard when submitting with the keyboard.
+        const limit = form.querySelector('[data-form-monitor-limit]');
+        if (limit && limit.querySelectorAll('[data-form-picker-checkbox]:checked').length > Number(limit.dataset.formMonitorLimit || 5)) return;
+        saving = true;
+        form.setAttribute('aria-busy', 'true');
+        buttons = Array.from(form.querySelectorAll('button')).map((button) => ({ button, disabled: button.disabled, html: button.innerHTML }));
+        buttons.forEach(({ button }) => { button.disabled = true; });
+        const submitter = event.submitter || form.querySelector('button[type="submit"]');
+        if (submitter) submitter.textContent = labels.saving || 'Saving…';
+        overlay.hidden = false;
+        overlay.setAttribute('aria-hidden', 'false');
+        overlay.querySelector('[role="dialog"]')?.focus({ preventScroll: true });
+        // Paint the saving animation before the admin-post navigation begins.
+        pendingFrame = window.requestAnimationFrame(() => {
+            pendingFrame = window.requestAnimationFrame(() => {
+                pendingFrame = null;
+                try { HTMLFormElement.prototype.submit.call(form); }
+                catch { reset(); }
+            });
+        });
+    });
+    window.addEventListener('pageshow', reset);
 })();
 
 (() => {
@@ -1055,7 +1159,7 @@
         }
         const form = container.closest('form');
         form?.querySelectorAll('button[type="submit"], input[type="submit"]').forEach((button) => {
-            button.disabled = exceeded;
+            button.disabled = exceeded || form.getAttribute('aria-busy') === 'true';
         });
     };
 
@@ -1126,6 +1230,7 @@
     };
 
     const close = () => {
+        if (picker.closest('form')?.getAttribute('aria-busy') === 'true') return;
         checkboxes().forEach((checkbox) => { checkbox.checked = Boolean(initialSelection.get(checkbox.value)); });
         picker.querySelectorAll('select[name], input[type="url"][name]').forEach((field) => { field.value = initialLocations.get(field.name) || ''; });
         updateSelectionCount();

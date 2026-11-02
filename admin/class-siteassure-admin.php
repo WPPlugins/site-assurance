@@ -49,6 +49,7 @@ class SiteAssure_Admin {
 	 * @var SiteAssure_Cloud
 	 */
 	private $cloud;
+	private $form_discovery;
 
 	/**
 	 * Constructor.
@@ -59,12 +60,13 @@ class SiteAssure_Admin {
 	 * @param SiteAssure_Capabilities $capabilities Protected capability monitor.
 	 * @param SiteAssure_Cloud        $cloud Cloud connection client.
 	 */
-	public function __construct( SiteAssure_Logger $logger, SiteAssure_Scanner $scanner, SiteAssure_Form_Auditor $form_auditor, SiteAssure_Capabilities $capabilities, SiteAssure_Cloud $cloud ) {
+	public function __construct( SiteAssure_Logger $logger, SiteAssure_Scanner $scanner, SiteAssure_Form_Auditor $form_auditor, SiteAssure_Capabilities $capabilities, SiteAssure_Cloud $cloud, ?SiteAssure_Form_Discovery $form_discovery = null ) {
 		$this->logger       = $logger;
 		$this->scanner      = $scanner;
 		$this->form_auditor = $form_auditor;
 		$this->capabilities = $capabilities;
 		$this->cloud        = $cloud;
+		$this->form_discovery = $form_discovery;
 	}
 
 	/**
@@ -214,7 +216,9 @@ class SiteAssure_Admin {
 					'button'  => __( 'Send WordPress mail test', 'site-assurance' ),
 					'error'   => __( 'The mail test could not be completed.', 'site-assurance' ),
 				),
+				'formSaving' => array( 'saving' => __( 'Saving…', 'site-assurance' ) ),
 				'formDiscovery' => array(
+					'notice' => $this->form_discovery ? $this->form_discovery->notice() : array(),
 					'starting' => __( 'Preparing frontend form discovery…', 'site-assurance' ),
 					'error'    => __( 'Form-location discovery could not continue.', 'site-assurance' ),
 					'complete' => __( 'Discovery complete. Forms and their known locations are updated below.', 'site-assurance' ),
@@ -2724,7 +2728,37 @@ class SiteAssure_Admin {
 		</section>
 
 		<?php
+		$this->form_tracking_save_overlay();
+		$this->form_discovery_popup();
 		$this->page_end();
+	}
+
+	private function form_discovery_popup() {
+		?>
+		<div class="siteassure-cloud-connection-overlay siteassure-form-discovery-popup" data-form-discovery-popup hidden aria-hidden="true">
+			<div class="siteassure-cloud-connection-dialog" role="dialog" aria-modal="true" aria-labelledby="siteassure-new-form-title" aria-describedby="siteassure-new-form-message" tabindex="-1">
+				<button type="button" class="siteassure-form-picker__close" data-dismiss-form-discovery aria-label="<?php esc_attr_e( 'Close', 'site-assurance' ); ?>">&times;</button>
+				<div class="siteassure-new-form-icon" aria-hidden="true"><?php echo wp_kses( $this->icon( 'form', 28 ), SiteAssure_Utils::icon_allowed_html() ); ?></div>
+				<h2 id="siteassure-new-form-title"><?php esc_html_e( 'New Form Detected', 'site-assurance' ); ?></h2>
+				<p id="siteassure-new-form-message"><?php esc_html_e( 'New form placement has been detected', 'site-assurance' ); ?></p>
+				<div class="siteassure-new-form-actions"><button type="button" class="siteassure-button siteassure-button--primary" data-review-discovered-forms><?php esc_html_e( 'Review forms', 'site-assurance' ); ?></button></div>
+			</div>
+		</div>
+		<?php
+	}
+
+	/** Saving feedback shared by the picker and the Forms settings button. */
+	private function form_tracking_save_overlay() {
+		?>
+		<div class="siteassure-cloud-connection-overlay" data-siteassure-form-save-overlay hidden aria-hidden="true">
+			<div class="siteassure-cloud-connection-dialog" role="dialog" aria-modal="true" aria-labelledby="siteassure-form-save-title" tabindex="-1">
+				<div class="siteassure-scan-animation" aria-hidden="true"><span></span><span></span><span></span><div><?php echo wp_kses( $this->icon( 'form', 30 ), SiteAssure_Utils::icon_allowed_html() ); ?></div></div>
+				<h2 id="siteassure-form-save-title"><?php esc_html_e( 'Saving form settings…', 'site-assurance' ); ?></h2>
+				<p><?php esc_html_e( 'Updating your monitored forms and assurance settings.', 'site-assurance' ); ?></p>
+				<div class="siteassure-progress" aria-hidden="true"><span></span></div>
+			</div>
+		</div>
+		<?php
 	}
 
 	/** Retry the cloud-owned email-delivery verification. */

@@ -1300,6 +1300,14 @@ class SiteAssure_Cloud {
 	}
 
 
+	/** Report discoveries to the site's existing cloud notification recipients. */
+	public function report_form_discovery( $report ) {
+		if ( ! $this->is_reporting_active() ) return new WP_Error( 'cloud_paused', __( 'Cloud monitoring is not active.', 'site-assurance' ) );
+		$result = $this->signed_post( 'form-discovery', $report );
+		if ( is_wp_error( $result ) ) return $result;
+		return ! empty( $result['accepted'] ) ? true : new WP_Error( 'discovery_not_accepted', __( 'The discovery report was not acknowledged.', 'site-assurance' ) );
+	}
+
 	/** Send privacy-minimized tracked-form activity metadata. */
 	public function send_form_monitors() {
 		if ( ! $this->is_reporting_active() ) {
