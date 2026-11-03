@@ -6704,6 +6704,9 @@ class SiteAssure_Form_Auditor {
 				'percent'      => $has_cache ? 100 : 0,
 				'found'        => $this->count_frontend_form_placements( $map ),
 				'completed_at' => $completed_at,
+				'started_at' => 0,
+				'incremental' => false,
+				'placements_hash' => '',
 				'last_error'   => '',
 				'mode'         => 'smart',
 				'failures'     => 0,
@@ -6721,6 +6724,9 @@ class SiteAssure_Form_Auditor {
 			'percent'      => $total ? min( 100, (int) floor( ( $processed / $total ) * 100 ) ) : ( 'complete' === $status ? 100 : 0 ),
 			'found'        => isset( $state['found'] ) ? absint( $state['found'] ) : $this->count_frontend_form_placements( isset( $state['map'] ) && is_array( $state['map'] ) ? $state['map'] : $map ),
 			'completed_at' => absint( $state['completed_at'] ?? 0 ),
+			'started_at' => absint( $state['started_at'] ?? 0 ),
+			'incremental' => ! empty( $state['incremental'] ),
+			'placements_hash' => (string) ( $state['placements_hash'] ?? '' ),
 			'last_error'   => sanitize_text_field( $state['last_error'] ?? '' ),
 			'mode'         => isset( $state['mode'] ) && 'full' === $state['mode'] ? 'full' : 'smart',
 			'failures'     => absint( $state['failures'] ?? 0 ),
@@ -7344,6 +7350,7 @@ class SiteAssure_Form_Auditor {
 		$state['updated_at'] = time();
 		$state['complete']   = $offset >= count( $targets );
 		$visible_map = $this->normalize_frontend_placement_map( $map );
+		$state['placements_hash'] = hash( 'sha256', wp_json_encode( $visible_map ) );
 		if ( ! empty( $state['complete'] ) ) {
 			$state['completed_at'] = time();
 			$state['new_form_keys'] = array_values( array_diff( $this->located_form_keys( $visible_map ), (array) $state['initial_form_keys'] ) );

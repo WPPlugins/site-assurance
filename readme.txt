@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.92
+Stable tag: 0.21.93
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,12 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.21.93 =
+* Prevent existing form placements from generating new-form notifications after an upgrade by establishing a silent baseline from a completed discovery scan.
+* Wait for a successful discovery pass before enabling notifications, and discard pending plugin notices created by the earlier baseline logic.
+* Recognize the same placement by both page ID and URL so resolving a page ID or renaming its URL does not repeat an alert.
+* Continue notifying for genuinely new public placements, including an existing form added to another page.
 
 = 0.21.92 =
 * Show an animated saving dialog when saving tracked forms or form assurance settings, and prevent duplicate saves.

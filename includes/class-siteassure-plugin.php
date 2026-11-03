@@ -160,7 +160,7 @@ class SiteAssure_Plugin {
 		$installed = (string) get_option( 'siteassure_version', '0.0.0' );
 		// Unpublished development builds were consolidated into the next SVN release.
 		// Keep the upgrade marker current so later public upgrades are not skipped.
-		if ( '0.21.92' === SITEASSURE_VERSION && in_array( $installed, array( '0.21.93', '0.21.94', '0.21.95' ), true ) ) {
+		if ( '0.21.93' === SITEASSURE_VERSION && in_array( $installed, array( '0.21.94', '0.21.95' ), true ) ) {
 			update_option( 'siteassure_version', SITEASSURE_VERSION, false );
 			return;
 		}
