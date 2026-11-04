@@ -20,6 +20,7 @@ class SiteAssure_Activator {
 		$previous_version = (string) get_option( 'siteassure_version', '' );
 		self::create_tables();
 		self::seed_settings();
+		if ( class_exists( 'SiteAssure_Daily_Metrics' ) ) SiteAssure_Daily_Metrics::bootstrap();
 		self::schedule_scan();
 		// Activation writes the current version before the normal upgrade hook.
 		// Also migrate cached URLs when an older installation is reactivated.
@@ -48,6 +49,7 @@ class SiteAssure_Activator {
 	 * @return void
 	 */
 	public static function deactivate() {
+		if ( class_exists( 'SiteAssure_Daily_Metrics' ) ) SiteAssure_Daily_Metrics::deactivate();
 		wp_clear_scheduled_hook( 'siteassure_scheduled_scan' );
 		wp_clear_scheduled_hook( 'siteassure_form_discovery_sweep' );
 		wp_clear_scheduled_hook( 'siteassure_form_discovery_baseline' );
@@ -92,6 +94,19 @@ class SiteAssure_Activator {
 		$events_table    = SiteAssure_Utils::table( 'events' );
 		$scans_table     = SiteAssure_Utils::table( 'scans' );
 		$incidents_table = SiteAssure_Utils::table( 'incidents' );
+
+		$daily_table = SiteAssure_Utils::table( 'daily_activity' );
+		$daily_sql = "CREATE TABLE {$daily_table} (
+			timezone_key char(40) NOT NULL,
+			timezone varchar(80) NOT NULL,
+			activity_date date NOT NULL,
+			metric varchar(24) NOT NULL,
+			form_key varchar(100) NOT NULL DEFAULT '',
+			metric_value bigint(20) unsigned NOT NULL DEFAULT 0,
+			updated_at datetime NOT NULL,
+			PRIMARY KEY  (timezone_key,activity_date,metric,form_key),
+			KEY activity_date (activity_date)
+		) {$charset_collate};";
 
 		$events_sql = "CREATE TABLE {$events_table} (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -144,6 +159,7 @@ class SiteAssure_Activator {
 		dbDelta( $events_sql );
 		dbDelta( $scans_sql );
 		dbDelta( $incidents_sql );
+		dbDelta( $daily_sql );
 	}
 
 	/**

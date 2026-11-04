@@ -19,6 +19,7 @@ global $wpdb;
 
 $wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $wpdb->prefix . 'siteassure_events' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 $wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $wpdb->prefix . 'siteassure_scans' ) );
+$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $wpdb->prefix . 'siteassure_daily_activity' ) );
 $wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $wpdb->prefix . 'siteassure_incidents' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 delete_option( 'siteassure_settings' );
@@ -60,6 +61,9 @@ delete_option( 'siteassure_weekly_summary_started_at' );
 delete_option( 'siteassure_last_weekly_summary' );
 delete_option( 'siteassure_notification_sync' );
 delete_option( 'siteassure_weekly_metrics' );
+delete_option( 'siteassure_daily_activity_state' );
+delete_option( 'siteassure_daily_activity_schema' );
+delete_option( 'siteassure_daily_activity_snapshot' );
 delete_option( 'siteassure_last_scheduled_scan_started_at' );
 delete_option( 'siteassure_last_scheduled_scan_completed_at' );
 delete_option( 'siteassure_pending_targeted_assurance' );

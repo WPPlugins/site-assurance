@@ -1008,9 +1008,7 @@ class SiteAssure_Cloud {
 			$status = 'warning';
 		}
 		$notification_sync = $this->notification_preference_payload();
-		$result = $this->signed_post(
-			'heartbeat',
-			array(
+		$payload = array(
 				'plugin_version'    => SITEASSURE_VERSION,
 				'wordpress_version' => get_bloginfo( 'version' ),
 				'php_version'       => PHP_VERSION,
@@ -1020,8 +1018,10 @@ class SiteAssure_Cloud {
 				'hosting_identity'  => $this->hosting_identity_payload(),
 				'notification_preferences' => $notification_sync,
 				'weekly_metrics' => SiteAssure_Plugin::instance()->weekly_summary_snapshot(),
-			)
 		);
+		$daily_metrics = class_exists( 'SiteAssure_Daily_Metrics' ) ? SiteAssure_Daily_Metrics::snapshot() : null;
+		if ( is_array( $daily_metrics ) ) $payload['daily_metrics'] = $daily_metrics;
+		$result = $this->signed_post( 'heartbeat', $payload );
 		if ( ! is_wp_error( $result ) ) {
 			$this->update_connection_state( $result );
 			$this->mark_success( 'last_heartbeat_at' );

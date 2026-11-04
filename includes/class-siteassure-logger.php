@@ -55,7 +55,11 @@ class SiteAssure_Logger {
 			array( '%s', '%s', '%s', '%s', '%s', '%s', '%s' )
 		);
 
-		return false === $result ? false : (int) $wpdb->insert_id;
+		// Counter writes use the same connection and may replace insert_id. Keep
+		// the event identity before recording any additional daily activity.
+		$event_id = false === $result ? false : (int) $wpdb->insert_id;
+		if ( false !== $result && class_exists( 'SiteAssure_Daily_Metrics' ) ) SiteAssure_Daily_Metrics::event_recorded( $event_type );
+		return $event_id;
 	}
 
 	/**
@@ -571,6 +575,7 @@ class SiteAssure_Logger {
 
 		// Another request may have resolved the row after the read. Only the
 		// request that changes its active state should record a recovery.
+		if ( $updated > 0 && class_exists( 'SiteAssure_Daily_Metrics' ) ) SiteAssure_Daily_Metrics::increment( 'incidents_resolved' );
 		return $updated > 0 ? $incident_id : 0;
 	}
 

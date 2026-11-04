@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.93
+Stable tag: 0.21.94
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,12 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.21.94 =
+* Add dated daily activity counters for real form submissions, WordPress mail, updates and configuration events, post-update checks, and resolved WordPress issues.
+* Sync daily totals and explicit coverage information with the connected cloud account for accurate historical client reports.
+* Preserve incomplete-day, activation-gap, and timezone coverage information so unavailable history is not reported as zero.
+* Retain daily counters for 90 days and keep activity totals independent of detailed log cleanup.
 
 = 0.21.93 =
 * Prevent existing form placements from generating new-form notifications after an upgrade by establishing a silent baseline from a completed discovery scan.

@@ -4979,7 +4979,7 @@ class SiteAssure_Form_Auditor {
 			$data[ $date ][ $bucket ] = isset( $data[ $date ][ $bucket ] ) ? absint( $data[ $date ][ $bucket ] ) + 1 : 1;
 		}
 
-		$cutoff_day = wp_date( 'Y-m-d', strtotime( '-35 days', current_time( 'timestamp' ) ) );
+		$cutoff_day = wp_date( 'Y-m-d', strtotime( '-90 days', current_time( 'timestamp' ) ) );
 		$cutoff     = strtotime( $cutoff_day . ' 00:00:00' );
 		foreach ( array_keys( $data ) as $stored_date ) {
 			if ( strtotime( $stored_date . ' 00:00:00' ) < $cutoff ) {
@@ -4987,6 +4987,11 @@ class SiteAssure_Form_Auditor {
 			}
 		}
 		update_option( $option, $data, false );
+		if ( class_exists( 'SiteAssure_Daily_Metrics' ) && in_array( $bucket, array( 'success', 'failure' ), true ) ) {
+			$metric = 'siteassure_submission_daily_counts' === $option ? ( 'success' === $bucket ? 'form_successes' : 'form_failures' )
+				: ( 'siteassure_mail_daily_counts' === $option ? ( 'success' === $bucket ? 'mail_successes' : 'mail_failures' ) : '' );
+			if ( $metric ) SiteAssure_Daily_Metrics::increment( $metric, '' !== (string) $form_key ? $this->parse_form_key( $form_key )['key'] : '' );
+		}
 	}
 
 	/**

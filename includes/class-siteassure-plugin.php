@@ -79,6 +79,7 @@ class SiteAssure_Plugin {
 	 * Constructor.
 	 */
 	private function __construct() {
+		if ( class_exists( 'SiteAssure_Daily_Metrics' ) ) SiteAssure_Daily_Metrics::bootstrap();
 		$this->logger       = new SiteAssure_Logger();
 		$this->notifier     = new SiteAssure_Notifier();
 		$this->capabilities = new SiteAssure_Capabilities( $this->logger, $this->notifier );
@@ -111,6 +112,7 @@ class SiteAssure_Plugin {
 
 		// WordPress loads this plugin's translations on demand. Keep upgrade
 		// routines at init so their translated strings do not load too early.
+		if ( class_exists( 'SiteAssure_Daily_Metrics' ) ) add_action( 'init', array( 'SiteAssure_Daily_Metrics', 'maybe_install' ), 1 );
 		add_action( 'init', array( $this, 'observe_cron_request' ), 1 );
 		add_action( 'init', array( $this, 'maybe_upgrade' ), 2 );
 		add_action( 'init', array( $this, 'maybe_initialize_form_inactivity_default' ), 3 );
