@@ -167,8 +167,8 @@ class SiteAssure_Scanner {
 		$changed = $initialized && (string) $expected !== $current;
 		$restored = $initialized && ! $changed && '' !== $current && ! empty( $previous_check['details']['changed'] )
 			&& ( $legacy_baseline || (string) $expected === ( $previous_check['details']['previous_structure'] ?? null ) );
-		$label = '' !== $current ? $current : __( 'Plain', 'site-assurance' );
-		$old_label = '' !== (string) $expected ? (string) $expected : __( 'Plain', 'site-assurance' );
+		$label = $this->permalink_structure_label( $current );
+		$old_label = $this->permalink_structure_label( (string) $expected );
 		$message = $changed
 			? sprintf( /* translators: %1$s: original permalink structure, %2$s: current permalink structure. */ __( 'The permalink structure changed from %1$s to %2$s. Existing post URLs may be affected; confirm this change was intentional.', 'site-assurance' ), $old_label, $label )
 			: ( $restored ? __( 'The original permalink structure has been restored.', 'site-assurance' )
@@ -178,6 +178,37 @@ class SiteAssure_Scanner {
 			'previous_structure' => $initialized ? (string) $expected : null, 'current_structure' => $current,
 			'change_source' => $source, 'setting_url' => admin_url( 'options-permalink.php' ),
 		) );
+	}
+
+	/** Display readable names; retain exact templates only in structured evidence. */
+	private function permalink_structure_label( $structure ) {
+		$structure = trim( (string) $structure );
+		$standard = array(
+			'' => __( 'Plain', 'site-assurance' ),
+			'/%year%/%monthnum%/%day%/%postname%/' => __( 'Day/Name', 'site-assurance' ),
+			'/%year%/%monthnum%/%postname%/' => __( 'Month/Name', 'site-assurance' ),
+			'/archives/%post_id%' => __( 'Numeric', 'site-assurance' ),
+			'/%postname%/' => __( 'Post name', 'site-assurance' ),
+		);
+		if ( isset( $standard[ $structure ] ) ) {
+			return $standard[ $structure ];
+		}
+		if ( 0 === strpos( $structure, '/index.php/' ) && isset( $standard[ substr( $structure, strlen( '/index.php' ) ) ] ) ) {
+			return $standard[ substr( $structure, strlen( '/index.php' ) ) ] . ' (index.php)';
+		}
+		$tags = array(
+			'year' => __( 'Year', 'site-assurance' ), 'monthnum' => __( 'Month', 'site-assurance' ),
+			'day' => __( 'Day', 'site-assurance' ), 'hour' => __( 'Hour', 'site-assurance' ),
+			'minute' => __( 'Minute', 'site-assurance' ), 'second' => __( 'Second', 'site-assurance' ),
+			'post_id' => __( 'Post ID', 'site-assurance' ), 'postname' => __( 'Post name', 'site-assurance' ),
+			'category' => __( 'Category', 'site-assurance' ), 'author' => __( 'Author', 'site-assurance' ),
+		);
+		$readable = preg_replace_callback( '/%([a-z0-9_]+)%/', static function( $match ) use ( $tags ) {
+			return $tags[ $match[1] ] ?? str_replace( '_', ' ', $match[1] );
+		}, $structure );
+		// Text sanitization strips percent-encoded bytes, including the %da in
+		// %day%. Readable tag names survive every local and cloud text boundary.
+		return sprintf( /* translators: %s: readable custom permalink path. */ __( 'Custom (%s)', 'site-assurance' ), trim( $readable, '/' ) );
 	}
 
 	/** Accept an intentional change only when the reviewed structure is still current. */

@@ -2424,6 +2424,10 @@ class SiteAssure_Cloud {
 				break;
 			case 'sync_remote_monitors':
 				$operation = isset( $command_payload['operation'] ) ? sanitize_key( $command_payload['operation'] ) : '';
+				if ( 'accept_permalink_structure' === $operation ) {
+					$result = $this->apply_cloud_permalink_structure( $command_payload );
+					break;
+				}
 				if ( 'confirm_update_fatal' === $operation ) {
 					$credentials = $this->get_credentials();
 					$result = empty( $credentials['site_id'] ) || ( $command_payload['site_id'] ?? '' ) !== $credentials['site_id']
@@ -2447,7 +2451,7 @@ class SiteAssure_Cloud {
 		$include_command_result = 'run_scan' === $command_type
 			|| ( 'sync_forms' === $command_type && in_array( $command_operation, array( 'update_inactivity_days', 'reset_inactivity_timer' ), true ) )
 			|| ( 'heartbeat' === $command_type && 'probe_public_access' === $command_operation )
-			|| ( 'sync_remote_monitors' === $command_type && in_array( $command_operation, array( 'accept_content_baseline', 'confirm_update_fatal' ), true ) );
+			|| ( 'sync_remote_monitors' === $command_type && in_array( $command_operation, array( 'accept_content_baseline', 'accept_permalink_structure', 'confirm_update_fatal' ), true ) );
 		if ( is_wp_error( $result ) ) {
 			$payload = array(
 				'status' => 'failed',
@@ -2495,6 +2499,47 @@ class SiteAssure_Cloud {
 				'completed_at'  => ! empty( $scan['completed_at'] ) ? sanitize_text_field( $scan['completed_at'] ) : $this->iso_now(),
 			)
 		);
+	}
+
+	/** Accept only the exact permalink structure reviewed for this connected site. */
+	private function apply_cloud_permalink_structure( $payload ) {
+		$credentials = $this->get_credentials();
+		$structure   = isset( $payload['current_structure'] ) && is_string( $payload['current_structure'] ) ? $payload['current_structure'] : '';
+		$revision    = isset( $payload['permalink_revision'] ) && is_string( $payload['permalink_revision'] ) ? $payload['permalink_revision'] : '';
+		$previous    = get_option( 'siteassure_permalink_expected_structure', null );
+		if ( empty( $credentials['site_id'] ) || ( $payload['site_id'] ?? '' ) !== $credentials['site_id']
+			|| '' === $structure || ! preg_match( '/^[a-f0-9]{64}$/D', $revision )
+			|| ! hash_equals( hash( 'sha256', $structure ), $revision ) ) {
+			return new WP_Error( 'cloud_permalink_acceptance_invalid', __( 'The accepted permalink structure could not be verified for this website.', 'site-assurance' ) );
+		}
+		// Do not sanitize the raw template: WordPress text sanitization removes
+		// percent sequences in valid tags such as %day%, changing its revision.
+		if ( (string) get_option( 'permalink_structure', '' ) !== $structure
+			|| ! $this->scanner->accept_permalink_structure_baseline( $revision ) ) {
+			return new WP_Error( 'cloud_permalink_acceptance_stale', __( 'The permalink structure changed after it was reviewed. Refresh the issue and review the current structure.', 'site-assurance' ) );
+		}
+		if ( get_option( 'siteassure_permalink_expected_structure', null ) !== $structure ) {
+			return new WP_Error( 'cloud_permalink_acceptance_not_saved', __( 'WordPress could not save the accepted permalink comparison. Please try again.', 'site-assurance' ) );
+		}
+		if ( $previous !== $structure ) {
+			$this->logger->log_event( 'permalink_baseline_accepted', 'info', __( 'Permalink structure accepted', 'site-assurance' ), __( 'The connected cloud account confirmed the current permalink structure as intentional.', 'site-assurance' ), array( 'area' => 'core', 'source' => 'cloud', 'permalink_revision' => $revision ) );
+		}
+		$result = $this->run_and_sync_cloud_command_scan(
+			array(
+				'operation'          => 'accept_permalink_structure',
+				'site_id'            => $credentials['site_id'],
+				'permalink_revision' => $revision,
+				'accepted_structure' => $structure,
+				'current_revision'   => $revision,
+			)
+		);
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		if ( (string) get_option( 'permalink_structure', '' ) !== $structure ) {
+			return new WP_Error( 'cloud_permalink_acceptance_stale', __( 'The permalink structure changed after it was reviewed. Refresh the issue and review the current structure.', 'site-assurance' ) );
+		}
+		return $result;
 	}
 
 	/** Remove an inactive or unavailable protected plugin by its exact saved basename. */
@@ -3223,6 +3268,7 @@ class SiteAssure_Cloud {
 				'post_update_scans'     => true,
 				'cloud_form_inactivity' => true,
 				'cloud_commands'        => true,
+				'permalink_baseline_acceptance' => true,
 				'scheduled_cf7_transactions' => true,
 				'scheduled_wpforms_transactions' => true,
 				'scheduled_gravity_forms_transactions' => true,

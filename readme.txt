@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.94
+Stable tag: 0.21.95
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,11 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.21.95 =
+* Accept an intentional permalink change from the connected cloud app only when the exact reviewed structure is still current on the matching website.
+* Synchronize a fresh assurance scan before confirming acceptance, and continue detecting future changes against the accepted comparison.
+* Use readable permalink names in diagnostic messages without corrupting percent-based tags, and retain exact templates in supporting evidence.
 
 = 0.21.94 =
 * Add dated daily activity counters for real form submissions, WordPress mail, updates and configuration events, post-update checks, and resolved WordPress issues.
