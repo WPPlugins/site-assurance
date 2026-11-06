@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.95
+Stable tag: 0.21.97
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,19 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.21.97 =
+* Correct Gravity Forms no-feed eligibility and native field types when inputType is empty.
+* Match date dropdown, scalar phone, checkbox and compound input shapes in local and cloud test profiles.
+* Improve support exports with accurate tracked forms, field types, feed lookup outcomes and local validation details.
+
+= 0.21.96 =
+* Support controlled Gravity Forms tests with official Webhooks feeds, suppressing delivery and background processing only for authorized test entries. Other feed types remain restricted.
+* Isolate local Gravity Forms honeypot, submission-speed and Maspik exemptions to the exact validation call; preserve required-field validation and normal visitor protection.
+* Add administrator-only JSON support diagnostics with software versions, local form outcomes, feed safety, discovery history, schedule and cloud sync details. Exclude submissions, recipients, mail content, credentials and webhook endpoints.
+* Reconcile discovery baselines with the existing provider inventory, retain verified page observations, distinguish additional locations and avoid repeated shared-template discovery notices.
+* Suppress unrelated admin notices during the setup wizard while preserving its setup messages.
+* Treat CAPTCHA detections as informational when no forms are selected and report specific affected forms and locations for actionable findings.
 
 = 0.21.95 =
 * Accept an intentional permalink change from the connected cloud app only when the exact reviewed structure is still current on the matching website.

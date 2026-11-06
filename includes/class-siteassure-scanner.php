@@ -1739,52 +1739,8 @@ class SiteAssure_Scanner {
 		$challenge_inventory = $this->form_auditor->get_forms();
 		$challenge_summary   = $this->form_auditor->get_challenge_summary( $challenge_inventory );
 		$detected_challenge = isset( $challenge_summary['primary'] ) && is_array( $challenge_summary['primary'] ) ? $challenge_summary['primary'] : null;
-		$challenge_forms = array();
-		foreach ( $challenge_inventory as $form ) {
-			if ( empty( $form['tracked'] ) || empty( $form['challenge'] ) || ! is_array( $form['challenge'] ) ) {
-				continue;
-			}
-			$runtime = isset( $form['runtime'] ) && is_array( $form['runtime'] ) ? $form['runtime'] : array();
-			$config_status = isset( $form['challenge']['status'] ) ? sanitize_key( $form['challenge']['status'] ) : 'neutral';
-			$frontend_status = isset( $runtime['challenge_frontend_status'] ) ? sanitize_key( $runtime['challenge_frontend_status'] ) : 'unknown';
-			if ( in_array( $config_status, array( 'warning', 'critical' ), true ) || in_array( $frontend_status, array( 'warning', 'critical' ), true ) ) {
-				$challenge_forms[] = array(
-					'name'    => sanitize_text_field( $form['title'] ),
-					'status'  => in_array( $config_status, array( 'warning', 'critical' ), true ) ? $config_status : $frontend_status,
-					'label'   => sanitize_text_field( isset( $form['challenge']['label'] ) ? $form['challenge']['label'] : __( 'Challenge protection', 'site-assurance' ) ),
-					'message' => sanitize_text_field( in_array( $config_status, array( 'warning', 'critical' ), true ) ? $form['challenge']['message'] : ( isset( $runtime['challenge_frontend_message'] ) ? $runtime['challenge_frontend_message'] : '' ) ),
-				);
-			}
-		}
-
-		if ( ! $detected_challenge ) {
-			$checks[] = $this->check(
-				'form_challenge_protection',
-				'forms',
-				'info',
-				__( 'Form challenge protection', 'site-assurance' ),
-				__( 'No supported CAPTCHA or browser-challenge integration was detected. This is informational because anti-spam protection may still be active.', 'site-assurance' )
-			);
-		} else {
-			$challenge_tone = $challenge_forms ? 'warning' : ( in_array( $detected_challenge['tone'], array( 'pass', 'warning', 'critical', 'info' ), true ) ? $detected_challenge['tone'] : 'info' );
-			$challenge_message = $challenge_forms
-				? sprintf( /* translators: %1$s: challenge provider name, %2$d: tracked form count needing review. */ _n( '%1$s was detected, and %2$d tracked form needs challenge-protection review.', '%1$s was detected, and %2$d tracked forms need challenge-protection review.', count( $challenge_forms ), 'site-assurance' ), sanitize_text_field( $detected_challenge['name'] ), count( $challenge_forms ) )
-				: sprintf( /* translators: %1$s: challenge provider name. */ __( '%1$s was detected. SiteAssure checks provider configuration and public-page markers without attempting to complete or bypass the browser challenge.', 'site-assurance' ), sanitize_text_field( $detected_challenge['name'] ) );
-			$details = array();
-			if ( $challenge_forms ) {
-				$details['challenge'] = $challenge_forms;
-			} else {
-				$details['challenge'] = array(
-					array(
-						'name'    => sanitize_text_field( $detected_challenge['name'] ),
-						'status'  => sanitize_key( $detected_challenge['tone'] ),
-						'label'   => sanitize_text_field( $detected_challenge['status'] ),
-						'message' => sanitize_text_field( $detected_challenge['message'] ),
-					),
-				);
-			}
-			$checks[] = $this->check( 'form_challenge_protection', 'forms', $challenge_tone, __( 'Form challenge protection', 'site-assurance' ), $challenge_message, $details );
-		}
+		$assessment = SiteAssure_Challenge_Protection::monitoring_assessment( $challenge_inventory, $challenge_summary );
+		$checks[] = $this->check( 'form_challenge_protection', 'forms', $assessment['tone'], __( 'Form challenge protection', 'site-assurance' ), $assessment['message'], $assessment['details'] );
 
 		$previous_systems = get_option( 'siteassure_form_system_baseline', array() );
 		$current_systems  = array();

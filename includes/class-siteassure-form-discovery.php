@@ -3,13 +3,14 @@
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
 class SiteAssure_Form_Discovery {
-	const BASELINE_VERSION = 2;
+	const BASELINE_VERSION = 3;
 	const OPTION_STATE = 'siteassure_form_discovery_alert_state_v1';
 	const OPTION_LOCK = 'siteassure_form_discovery_alert_lock';
 	const USER_SEEN = 'siteassure_form_discovery_seen_v1';
 	private $auditor;
 	private $notifier;
 	private $cloud;
+	private $inventory = array();
 
 	public function __construct( SiteAssure_Form_Auditor $auditor, SiteAssure_Notifier $notifier, SiteAssure_Cloud $cloud ) {
 		$this->auditor = $auditor;
@@ -36,13 +37,14 @@ class SiteAssure_Form_Discovery {
 
 	private function state() {
 		$state = get_option( self::OPTION_STATE, array() );
-		$state = wp_parse_args( is_array( $state ) ? $state : array(), array( 'baseline_version' => 0, 'baseline_requested_at' => 0, 'initialized' => false, 'seen' => array(), 'outbox' => array(), 'notice' => array() ) );
+		$state = wp_parse_args( is_array( $state ) ? $state : array(), array( 'baseline_version' => 0, 'baseline_requested_at' => 0, 'initialized' => false, 'seen' => array(), 'outbox' => array(), 'notice' => array(), 'known_forms' => array(), 'pages' => array(), 'baseline_completed_at' => 0, 'history' => array() ) );
 		if ( self::BASELINE_VERSION !== (int) $state['baseline_version'] ) {
 			// Earlier builds could initialize from a partial or empty cache. Keep
 			// their history, but silently rebaseline before trusting more notices.
 			$state['baseline_version'] = self::BASELINE_VERSION;
 			$state['baseline_requested_at'] = 0;
 			$state['initialized'] = false;
+			$state['baseline_completed_at'] = 0;
 			$state['outbox'] = array();
 			$state['notice'] = array();
 		}
@@ -82,6 +84,7 @@ class SiteAssure_Form_Discovery {
 	/** A cached map alone is not proof that a discovery scan finished. */
 	private function scan_completed( $discovery ) {
 		return ( ! empty( $discovery['complete'] ) || 'complete' === ( $discovery['status'] ?? '' ) )
+			&& ! empty( $discovery['observations'] )
 			&& ! empty( $discovery['started_at'] ) && ! empty( $discovery['completed_at'] )
 			&& ! empty( $discovery['placements_hash'] )
 			&& isset( $discovery['total'] )
@@ -96,11 +99,16 @@ class SiteAssure_Form_Discovery {
 	/** Use provider identities and verified frontend locations, including untracked forms. */
 	private function placements( $map ) {
 		$names = array();
+		$this->inventory = array();
 		foreach ( $this->auditor->get_provider_groups() as $group ) {
 			if ( empty( $group['available'] ) ) continue;
 			foreach ( (array) $group['forms'] as $form ) {
 				if ( ! empty( $form['lifecycle_status'] ) && in_array( $form['lifecycle_status'], array( 'deleted', 'unpublished' ), true ) ) continue;
-				$names[ $group['id'] . ':' . strtolower( (string) $form['id'] ) ] = array( 'name' => (string) $form['title'], 'provider_name' => (string) $group['name'] );
+				$identity = $group['id'] . ':' . strtolower( (string) $form['id'] );
+				$shared = false;
+				foreach ( (array) ( $form['placements'] ?? array() ) as $placement ) if ( ! empty( $placement['is_template'] ) ) $shared = true;
+				$names[ $identity ] = array( 'name' => (string) $form['title'], 'provider_name' => (string) $group['name'], 'shared' => $shared );
+				$this->inventory[ $identity ] = true;
 			}
 		}
 		$result = array();
@@ -117,11 +125,17 @@ class SiteAssure_Form_Discovery {
 					$key = hash( 'sha256', $form_key . '|' . ( $page_id ? 'post:' . $page_id : untrailingslashit( $url ) ) );
 					$result[ $key ] = array( 'placement_key' => $key, 'provider' => sanitize_key( $provider ), 'provider_name' => wp_html_excerpt( sanitize_text_field( $names[ $form_key ]['provider_name'] ), 40 ),
 						'form_id' => substr( sanitize_text_field( (string) $id ), 0, 100 ), 'form_name' => wp_html_excerpt( sanitize_text_field( $names[ $form_key ]['name'] ), 120 ),
-						'page_id' => $page_id, 'page_title' => wp_html_excerpt( sanitize_text_field( $location['title'] ?? '' ), 120 ), 'page_url' => $url );
+						'_shared' => $names[ $form_key ]['shared'], 'page_id' => $page_id, 'page_title' => wp_html_excerpt( sanitize_text_field( $location['title'] ?? '' ), 120 ), 'page_url' => $url );
 				}
 			}
 		}
 		return $result;
+	}
+
+	/** Stable public URL identity used only for successful discovery observations. */
+	public static function page_key( $url ) {
+		$url = preg_replace( '/#.*$/', '', (string) $url );
+		return hash( 'sha256', untrailingslashit( remove_query_arg( '_siteassure_form_discovery', $url ) ) );
 	}
 
 	public function capture_latest() {
@@ -149,12 +163,38 @@ class SiteAssure_Form_Discovery {
 			$state = $this->state();
 			$placements = $this->placements( $map );
 			$baseline = ! $state['initialized'];
+			$observations = (array) ( $discovery['observations'] ?? array() );
+			$quiet = 0;
+			$announced_forms = array();
+			if ( $baseline ) foreach ( $this->inventory as $identity => $unused ) $state['known_forms'][ $identity ] = true;
 			$new = array();
 			$current_keys = array();
 			$now = time();
 			foreach ( $placements as $key => $placement ) {
 				$aliases = $this->placement_keys( $placement );
-				if ( ! array_intersect_key( array_fill_keys( $aliases, true ), (array) $state['seen'] ) ) $new[ $key ] = $placement;
+				if ( ! array_intersect_key( array_fill_keys( $aliases, true ), (array) $state['seen'] ) ) {
+					$form_key = $placement['provider'] . ':' . strtolower( $placement['form_id'] );
+					$page_key = self::page_key( $placement['page_url'] );
+					$current = $observations[ $page_key ] ?? array();
+					$previous = $state['pages'][ $page_key ] ?? array();
+					$verified = in_array( $form_key, (array) ( $current['forms'] ?? array() ), true );
+					$new_form = ! isset( $state['known_forms'][ $form_key ] );
+					$post = ! empty( $placement['page_id'] ) ? get_post( $placement['page_id'] ) : null;
+					$published_at = $post && ! empty( $post->post_date_gmt ) ? strtotime( $post->post_date_gmt . ' UTC' ) : 0;
+					$new_page = $state['baseline_completed_at'] && $published_at > $state['baseline_completed_at'];
+					$page_changed = ! empty( $previous['modified'] ) && ! empty( $current['modified'] ) && (float) $current['modified'] > (float) $previous['modified'];
+					$new_location = $new_page || ( $page_changed && ! empty( $previous ) && isset( $previous['forms'] ) && ! in_array( $form_key, (array) $previous['forms'], true )
+						&& ( $previous['generation'] ?? '' ) === ( $current['generation'] ?? '' )
+						&& absint( $previous['checked_at'] ?? 0 ) >= absint( $state['baseline_completed_at'] ) );
+					if ( ! $baseline && $verified && ( $new_form || ( $new_location && empty( $placement['_shared'] ) ) ) && empty( $announced_forms[ $form_key ] ) ) {
+						$placement['discovery_kind'] = $new_form ? 'new_form' : 'additional_location';
+						$placement['discovery_reason'] = $new_form ? 'new_provider_form' : ( $new_page ? 'new_published_page' : 'page_content_changed' );
+						unset( $placement['_shared'] );
+						$new[ $key ] = $placement;
+						if ( $new_form ) $announced_forms[ $form_key ] = true;
+					} else { ++$quiet; }
+				}
+				$state['known_forms'][ $placement['provider'] . ':' . strtolower( $placement['form_id'] ) ] = true;
 				foreach ( $aliases as $alias ) {
 					$state['seen'][ $alias ] = $now;
 					$current_keys[ $alias ] = $now;
@@ -167,13 +207,25 @@ class SiteAssure_Form_Discovery {
 			}
 			// Incremental edits and scans with failed URLs cannot establish the
 			// initial inventory: old placements may still be missing from them.
-			if ( empty( $discovery['incremental'] ) && empty( $discovery['failures'] ) ) $state['initialized'] = true;
+			if ( empty( $discovery['incremental'] ) && empty( $discovery['failures'] ) ) {
+				$state['initialized'] = true;
+				if ( ! $state['baseline_completed_at'] ) $state['baseline_completed_at'] = absint( $discovery['started_at'] );
+			}
+			foreach ( $observations as $page_key => $observation ) $state['pages'][ $page_key ] = $observation;
+			if ( count( $state['pages'] ) > 2000 ) {
+				uasort( $state['pages'], static function ( $a, $b ) { return ( $b['checked_at'] ?? 0 ) <=> ( $a['checked_at'] ?? 0 ); } );
+				$state['pages'] = array_slice( $state['pages'], 0, 2000, true );
+			}
+			$state['history'][] = array( 'completed_at' => absint( $discovery['completed_at'] ), 'baseline' => $baseline, 'failures' => absint( $discovery['failures'] ?? 0 ),
+				'placements' => count( $placements ), 'notified' => count( $new ), 'quiet_rediscoveries' => $quiet, 'verified_pages' => count( $observations ) );
+			$state['history'] = array_slice( $state['history'], -20 );
 			if ( ! $baseline && $new ) {
 				$keys = array_keys( $new ); sort( $keys );
 				$id = hash( 'sha256', implode( '|', $keys ) );
 				$report = array( 'event_id' => $id, 'plugin_version' => SITEASSURE_VERSION, 'detected_at' => gmdate( 'Y-m-d\TH:i:s\Z', $now ),
 					'review_url' => admin_url( 'admin.php?page=site-assurance-forms' ), 'total_placements' => count( $new ), 'placements' => array_slice( array_values( $new ), 0, 100 ) );
 				$state['notice'] = $report;
+				$state['last_report'] = $report;
 				$settings = SiteAssure_Utils::get_settings();
 				if ( ! empty( $settings['email_alerts'] ) ) {
 					$state['outbox'][ $id ] = array( 'report' => $report, 'owner' => $this->cloud->is_reporting_active() ? 'cloud' : 'local', 'created_at' => $now, 'next_attempt' => $now, 'attempts' => 0 );

@@ -76,8 +76,9 @@ class SiteAssure_Notifier {
 		$settings = SiteAssure_Utils::get_settings();
 		$recipient = SiteAssure_Utils::get_notification_email( $settings );
 		if ( ! $this->notifications_enabled() || empty( $settings['email_alerts'] ) || ! $recipient || ! $this->local_alert_attempt_allowed( 'form_discovery' ) ) return false;
-		$lines = array( __( 'New form placement has been detected', 'site-assurance' ), home_url( '/' ), '' );
+		$lines = array( __( 'A form or additional public form location was discovered', 'site-assurance' ), home_url( '/' ), '' );
 		foreach ( array_slice( (array) $report['placements'], 0, 100 ) as $placement ) {
+			$lines[] = 'additional_location' === ( $placement['discovery_kind'] ?? '' ) ? __( 'Additional location for an existing form', 'site-assurance' ) : __( 'Newly discovered form', 'site-assurance' );
 			$lines[] = sprintf( __( 'Form: %s', 'site-assurance' ), $placement['form_name'] );
 			$lines[] = sprintf( __( 'Provider: %s', 'site-assurance' ), $placement['provider_name'] );
 			$lines[] = sprintf( __( 'Page: %s', 'site-assurance' ), $placement['page_title'] );
@@ -86,7 +87,7 @@ class SiteAssure_Notifier {
 		if ( $report['total_placements'] > count( $report['placements'] ) ) $lines[] = __( 'Additional placements are available in the form list.', 'site-assurance' );
 		$lines[] = __( 'Review forms:', 'site-assurance' ) . ' ' . $report['review_url'];
 		$lines[] = __( 'Review the form before choosing whether to add it to monitoring.', 'site-assurance' );
-		return SiteAssure_Utils::send_internal_mail( $recipient, sprintf( __( '[SiteAssure] New form detected on %s', 'site-assurance' ), wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) ), implode( "\n", $lines ), '', array(), 'form_discovery' );
+		return SiteAssure_Utils::send_internal_mail( $recipient, sprintf( __( '[SiteAssure] Form discovery update on %s', 'site-assurance' ), wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) ), implode( "\n", $lines ), '', array(), 'form_discovery' );
 	}
 
 	/** Show the complete locally calculated score in local notifications. */

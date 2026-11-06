@@ -1144,6 +1144,19 @@ class SiteAssure_Utils {
 	 * @return string
 	 */
 	public static function sanitize_mail_error( $message ) {
+		return self::sanitize_mail_error_text( $message );
+	}
+
+	/** Redact diagnostic text before storing synthetic-check evidence. */
+	public static function sanitize_monitoring_diagnostic( $message ) {
+		$message = self::sanitize_mail_error_text( is_scalar( $message ) ? (string) $message : '' );
+		$message = preg_replace( '#https?://[^\s]+#i', '[URL removed]', $message );
+		$message = preg_replace( '/\b(token|nonce|cookie|signature|captcha[_-]?key)\s*[:=]\s*[^\s,;]+/i', '$1=[redacted]', $message );
+		$message = preg_replace( '/\b[A-Za-z0-9_\-]{40,}\b/', '[identifier removed]', $message );
+		return substr( $message, 0, 500 );
+	}
+
+	private static function sanitize_mail_error_text( $message ) {
 		$message = sanitize_text_field( wp_strip_all_tags( (string) $message ) );
 		$message = preg_replace( '/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', '[email removed]', $message );
 		$message = preg_replace( '/\b(Bearer\s+)[A-Z0-9._~+\/=\-]+/i', '$1[redacted]', $message );

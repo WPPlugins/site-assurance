@@ -3957,6 +3957,7 @@ body[class*="site-assurance"] #wpfooter {
 
 /* First-run onboarding */
 .siteassure-onboarding {
+    isolation: isolate;
     max-width: 1040px;
     margin: 28px auto 60px;
     color: var(--sa-text);
@@ -4741,3 +4742,11 @@ body[class*="site-assurance"] #wpfooter {
 @media (max-width: 600px) { .siteassure-form-picker__location { grid-template-columns: 1fr; } }
 
 .siteassure-form-discovery-popup[hidden] { display: none; }
+
+/* Also cover notices inserted later by another plugin's JavaScript. */
+body.siteassure-onboarding-screen #wpbody-content .notice,
+body.siteassure-onboarding-screen #wpbody-content .updated,
+body.siteassure-onboarding-screen #wpbody-content .error,
+body.siteassure-onboarding-screen #wpbody-content .update-nag {
+    display: none !important;
+}

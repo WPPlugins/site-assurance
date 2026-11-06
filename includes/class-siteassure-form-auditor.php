@@ -84,6 +84,7 @@ class SiteAssure_Form_Auditor {
 	 * @var array
 	 */
 	private $cloud_form_test_context = array();
+	private $gravity_forms_safety;
 
 	/** Whether Formidable entry cleanup has been scheduled for shutdown. */
 	private $formidable_cleanup_scheduled = false;
@@ -167,6 +168,7 @@ class SiteAssure_Form_Auditor {
 	public function __construct( SiteAssure_Logger $logger ) {
 		$this->logger               = $logger;
 		$this->challenge_protection = new SiteAssure_Challenge_Protection();
+		$this->gravity_forms_safety = new SiteAssure_Gravity_Forms_Safety( $this );
 		$this->adapters = array(
 			'cf7'          => new SiteAssure_Form_Adapter_CF7( $this, $logger ),
 			'wpforms'      => new SiteAssure_Form_Adapter_WPForms( $this, $logger ),
@@ -188,6 +190,7 @@ class SiteAssure_Form_Auditor {
 	 * @return void
 	 */
 	public function register() {
+		$this->gravity_forms_safety->register();
 		add_action( 'update_option_siteassure_settings', array( $this, 'clear_form_inventory_cache' ), 10, 0 );
 		foreach ( $this->adapters as $adapter ) {
 			$adapter->register();
@@ -717,6 +720,7 @@ class SiteAssure_Form_Auditor {
 				'antispam_profile'                  => isset( $context['antispam_profile'] ) && is_array( $context['antispam_profile'] ) ? $context['antispam_profile'] : array(),
 				'antispam_bypasses'                 => isset( $context['antispam_bypasses'] ) && is_array( $context['antispam_bypasses'] ) ? $context['antispam_bypasses'] : array(),
 				'antispam_block'                    => isset( $context['antispam_block'] ) && is_array( $context['antispam_block'] ) ? $context['antispam_block'] : null,
+				'suppressed_gravity_forms_feeds'     => array_values( array_slice( $context['suppressed_gravity_forms_feeds'] ?? array(), 0, 50 ) ),
 				'formidable_registration_actions_suppressed' => ! empty( $context['formidable_registration_actions_suppressed'] ),
 				'siteassure_verification_mail_expected' => ! empty( $context['formidable_verification_mail_expected'] ),
 				'siteassure_verification_mail_requested' => ! empty( $context['formidable_verification_mail_requested'] ),
@@ -1765,11 +1769,12 @@ class SiteAssure_Form_Auditor {
 	/**
 	 * Suppress request-scoped Gravity Forms integration callbacks while preserving
 	 * entry creation, notification processing, confirmation handling, and Site
-	 * Assurance outcome capture. Forms with active add-on feeds are rejected at
-	 * profile preparation as an additional safeguard.
+	 * Assurance outcome capture. Official Webhooks feeds are suppressed before
+	 * processing or background queuing; other active add-on feeds remain excluded.
 	 */
 	private function suppress_cloud_gravity_forms_test_side_effects() {
 		$form_id = absint( isset( $this->cloud_form_test_context['form_id'] ) ? $this->cloud_form_test_context['form_id'] : 0 );
+		if ( $form_id ) $this->gravity_forms_safety->arm( $form_id );
 		foreach ( array( 'gform_pre_submission', 'gform_after_submission', 'gform_after_email' ) as $hook ) {
 			remove_all_actions( $hook );
 		}
@@ -1795,6 +1800,26 @@ class SiteAssure_Form_Auditor {
 		}
 		add_filter( 'gform_is_asynchronous_notifications_enabled', '__return_false', PHP_INT_MAX );
 	}
+
+	public function is_authorized_gravity_forms_test( $form_id ) {
+		return $this->is_cloud_gravity_forms_test_running() && absint( $form_id ) > 0
+			&& absint( $form_id ) === absint( $this->cloud_form_test_context['form_id'] ?? 0 );
+	}
+
+	public function record_gravity_forms_suppressed_feed( $feed ) {
+		if ( ! $this->is_cloud_gravity_forms_test_running() ) return;
+		$key = absint( $feed['feed_id'] ?? 0 ) . ':' . sanitize_key( $feed['addon'] ?? '' );
+		$this->cloud_form_test_context['suppressed_gravity_forms_feeds'][ $key ] = array(
+			'feed_id' => absint( $feed['feed_id'] ?? 0 ), 'addon' => sanitize_key( $feed['addon'] ?? '' ),
+			'policy' => 'excluded_from_controlled_test', 'background_processing' => 'prevented',
+		);
+	}
+
+	public function validate_gravity_forms_locally( $form_id, $inputs ) {
+		return $this->gravity_forms_safety->validate_local( $form_id, $inputs );
+	}
+
+	public function gravity_forms_validation_trace() { return $this->gravity_forms_safety->trace(); }
 
 	/** Suppress non-email Formidable actions for the authorized controlled entry. */
 	private function suppress_cloud_formidable_test_side_effects() {
@@ -2397,8 +2422,12 @@ class SiteAssure_Form_Auditor {
 	 * @return array|null
 	 */
 	public function get_detected_challenge_integration( $forms = null ) {
+		if ( null === $forms ) $forms = $this->get_forms();
 		$summary = $this->get_challenge_summary( $forms );
-		return isset( $summary['primary'] ) && is_array( $summary['primary'] ) ? $summary['primary'] : null;
+		$primary = isset( $summary['primary'] ) && is_array( $summary['primary'] ) ? $summary['primary'] : null;
+		$affected = array_filter( (array) $forms, static function ( $form ) { return ! empty( $form['tracked'] ) && ( in_array( $form['challenge']['status'] ?? '', array( 'warning', 'critical' ), true ) || in_array( $form['runtime']['challenge_frontend_status'] ?? '', array( 'warning', 'critical' ), true ) ); } );
+		if ( $primary && ! $affected ) $primary['tone'] = 'info';
+		return $primary;
 	}
 
 	/**
@@ -6735,6 +6764,7 @@ class SiteAssure_Form_Auditor {
 			'last_error'   => sanitize_text_field( $state['last_error'] ?? '' ),
 			'mode'         => isset( $state['mode'] ) && 'full' === $state['mode'] ? 'full' : 'smart',
 			'failures'     => absint( $state['failures'] ?? 0 ),
+			'observations' => (array) ( $state['observations'] ?? array() ),
 		);
 	}
 
@@ -7247,6 +7277,12 @@ class SiteAssure_Form_Auditor {
 			unset( $forms );
 		};
 
+		$observe = static function ( $found, $url, $target ) use ( &$state ) {
+			$keys = array();
+			foreach ( (array) $found as $provider => $identifiers ) foreach ( (array) $identifiers as $identifier ) $keys[] = sanitize_key( $provider ) . ':' . strtolower( (string) $identifier );
+			$state['observations'][ SiteAssure_Form_Discovery::page_key( $url ) ] = array( 'forms' => array_values( array_unique( $keys ) ), 'checked_at' => time(), 'generation' => self::FRONTEND_FORM_EXTRACTOR_VERSION . ':' . self::FRONTEND_FORM_DISCOVERY_VERSION, 'modified' => (string) ( $target['modified'] ?? '' ) );
+		};
+
 		while ( $offset < count( $targets ) && $handled < absint( $batch_size ) && ( microtime( true ) - $started ) < absint( $time_limit ) ) {
 			$target = $targets[ $offset ];
 			$offset++;
@@ -7278,6 +7314,7 @@ class SiteAssure_Form_Auditor {
 				$remove_url( $target, $url, 'content_edit' === ( $target['reason'] ?? '' ) );
 				$remove_url( $cached_target, $cached_entry['final_url'], false );
 				$merge_found( $cached_entry['found'], $cached_target, $cached_entry['final_url'] );
+				$observe( $cached_entry['found'], $cached_entry['final_url'], $cached_target );
 				if ( 'homepage' === ( $target['reason'] ?? '' ) ) {
 					$targets = $this->prioritize_frontend_navigation( $targets, $offset, $cached_entry['navigation'] ?? array(), $state['mode'] ?? 'smart' );
 				}
@@ -7330,6 +7367,7 @@ class SiteAssure_Form_Auditor {
 			$found = $this->extract_supported_form_identifiers( $body );
 			$remove_url( $final_target, $final_url, false );
 			$merge_found( $found, $final_target, $final_url );
+			$observe( $found, $final_url, $final_target );
 			$navigation = 'homepage' === ( $target['reason'] ?? '' ) ? $this->frontend_discovery_navigation( $body, $final_url ) : array();
 			if ( 'homepage' === ( $target['reason'] ?? '' ) ) {
 				$targets = $this->prioritize_frontend_navigation( $targets, $offset, $navigation, $state['mode'] ?? 'smart' );

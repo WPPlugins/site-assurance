@@ -186,9 +186,14 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 		foreach ( (array) $this->array_value( $form, 'fields', array() ) as $field ) {
 			$field_id   = absint( is_object( $field ) && isset( $field->id ) ? $field->id : $this->array_value( $field, 'id' ) );
 			$type       = sanitize_key( (string) ( is_object( $field ) && isset( $field->type ) ? $field->type : $this->array_value( $field, 'type' ) ) );
-			$input_type = sanitize_key( (string) ( is_object( $field ) && isset( $field->inputType ) ? $field->inputType : $type ) );
+			$input_type = SiteAssure_Gravity_Forms_Safety::field_input_type( $field );
 			$required   = ! empty( is_object( $field ) && isset( $field->isRequired ) ? $field->isRequired : $this->array_value( $field, 'isRequired' ) );
 			if ( ! $field_id || in_array( $type, array( 'html', 'section', 'page' ), true ) ) {
+				continue;
+			}
+			$date_parts = $this->date_field_parts( $field, $field_id );
+			if ( $date_parts ) {
+				foreach ( $date_parts as $part ) $fields[] = array( 'name' => 'input_' . str_replace( '.', '_', $part['id'] ), 'selector' => '#input_' . $form_id . '_' . str_replace( '.', '_', $part['id'] ), 'kind' => $part['kind'], 'value' => $part['value'], 'values' => array(), 'required' => $required );
 				continue;
 			}
 			if ( 'fileupload' === $input_type ) {
@@ -209,8 +214,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 				);
 				continue;
 			}
-			$input_types[ $field_id ] = $input_type;
-			$input_defs = is_object( $field ) && isset( $field->inputs ) && is_array( $field->inputs ) ? $field->inputs : array();
+			$input_defs = $this->compound_input_definitions( $field, $input_type );
 			if ( 'consent' === $input_type ) {
 				$sub_id = $this->input_definition_id( $input_defs ? $input_defs[0] : null, $field_id . '.1' );
 				$key    = 'input_' . str_replace( '.', '_', (string) $sub_id );
@@ -244,12 +248,13 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 						continue;
 					}
 					$kind = false !== strpos( strtolower( (string) ( is_object( $input_def ) && isset( $input_def->label ) ? $input_def->label : $this->array_value( $input_def, 'label' ) ) ), 'email' ) ? 'email' : 'text';
+					if ( 'address' === $input_type && $field_id . '.6' === (string) $sub_id ) $kind = 'select';
 					$fields[] = array( 'name' => $key, 'selector' => '#input_' . $form_id . '_' . str_replace( '.', '_', (string) $sub_id ), 'kind' => $kind, 'value' => (string) $prepared_inputs[ $key ], 'values' => array(), 'required' => $required );
 				}
 				continue;
 			}
 			$key  = 'input_' . $field_id;
-			$kind = $this->browser_field_kind( $input_type );
+			$kind = 'date' === $type ? 'text' : $this->browser_field_kind( $input_type );
 			$fields[] = array( 'name' => $key, 'selector' => '#input_' . $form_id . '_' . $field_id, 'kind' => $kind, 'value' => isset( $prepared_inputs[ $key ] ) ? (string) $prepared_inputs[ $key ] : $this->sample_value( $input_type, '', $field ), 'values' => array(), 'required' => $required );
 		}
 		if ( ! $fields ) {
@@ -278,7 +283,9 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 			'compatibility'                     => array(
 				'multi_page'                      => ! empty( $compatibility['multi_page'] ),
 				'external_integrations_suppressed' => true,
-				'add_on_feeds_detected'            => false,
+				'add_on_feeds_detected'            => ! empty( $compatibility['suppressed_feeds'] ),
+				'feed_suppression_supported'        => true,
+				'suppressed_add_on_feeds'           => $compatibility['suppressed_feeds'],
 			),
 			'antispam'                          => $this->manager->get_transaction_antispam_profile( 'gravity_forms', $form_id, $form ),
 		);
@@ -306,7 +313,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 		$page_break_count = 0;
 		foreach ( (array) $this->array_value( $form, 'fields', array() ) as $field ) {
 			$type       = sanitize_key( (string) ( is_object( $field ) && isset( $field->type ) ? $field->type : $this->array_value( $field, 'type' ) ) );
-			$input_type = sanitize_key( (string) ( is_object( $field ) && isset( $field->inputType ) ? $field->inputType : $type ) );
+			$input_type = SiteAssure_Gravity_Forms_Safety::field_input_type( $field );
 			if ( 'page' === $type ) {
 				++$page_break_count;
 				continue;
@@ -321,26 +328,15 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 		if ( $page_break_count + 1 > 12 ) {
 			return array( 'supported' => false, 'reason' => __( 'This Gravity Forms workflow contains more than 12 pages. Controlled transactions currently support up to 12 pages to prevent navigation loops and excessively long test runs.', 'site-assurance' ) );
 		}
-		if ( is_callable( array( 'GFAPI', 'get_feeds' ) ) ) {
-			try {
-				$feeds = GFAPI::get_feeds( null, absint( $this->array_value( $form, 'id' ) ) );
-				if ( ! is_wp_error( $feeds ) && is_array( $feeds ) ) {
-					foreach ( $feeds as $feed ) {
-						$is_active = is_array( $feed ) ? $this->array_value( $feed, 'is_active', $this->array_value( $feed, 'isActive', true ) ) : true;
-						if ( ! in_array( strtolower( (string) $is_active ), array( '0', 'false', 'off', 'inactive' ), true ) ) {
-							return array( 'supported' => false, 'reason' => __( 'This Gravity Forms form has active add-on feeds. SiteAssure excludes it to prevent CRM, payment, webhook, or other third-party side effects.', 'site-assurance' ) );
-						}
-					}
-				}
-			} catch ( Throwable $exception ) {
-				return array( 'supported' => false, 'reason' => __( 'Gravity Forms add-on feed safety could not be verified for this form.', 'site-assurance' ) );
-			}
-		}
+		$feed_policy = SiteAssure_Gravity_Forms_Safety::feed_policy( absint( $this->array_value( $form, 'id' ) ) );
+		if ( empty( $feed_policy['supported'] ) ) return $feed_policy;
+
 		return array(
 			'supported'  => true,
 			'reason'     => '',
 			'multi_page' => $page_break_count > 0,
 			'page_count' => max( 1, $page_break_count + 1 ),
+			'suppressed_feeds' => $feed_policy['feeds'],
 		);
 	}
 
@@ -417,6 +413,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 					'challenge_source'       => $raw_form,
 					'transaction_supported'  => $compatibility['supported'],
 					'transaction_reason'     => $compatibility['reason'],
+					'transaction_excluded_actions' => ! empty( $compatibility['suppressed_feeds'] ) ? array( 'gravityformswebhooks' ) : array(),
 				)
 			);
 		}
@@ -452,6 +449,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 				$challenge_limited = $challenge_limited || ! empty( $input_build['challenge_limited'] );
 				$inputs            = $this->manager->prepare_gravity_forms_antispam_inputs( $inputs );
 			}
+			$validation_attempted = false;
 			$validation   = array( 'status' => 'unknown', 'message' => __( 'Gravity Forms validation has not run.', 'site-assurance' ) );
 			$notification = array( 'status' => 'unknown', 'message' => __( 'Notification handoff was not attempted because validation could not run.', 'site-assurance' ), 'count' => 0 );
 			$can_test_notification = false;
@@ -474,7 +472,8 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 						$_REQUEST = $synthetic_post;
 						$_FILES   = array();
 						if ( $add_akismet_filter ) { add_filter( $akismet_hook, '__return_false', PHP_INT_MAX ); }
-						$result = GFAPI::validate_form( $form_id, $inputs );
+						$validation_attempted = true;
+						$result = $this->manager->validate_gravity_forms_locally( $form_id, $inputs );
 					} finally {
 						if ( $add_akismet_filter ) { remove_filter( $akismet_hook, '__return_false', PHP_INT_MAX ); }
 						SiteAssure_Utils::restore_synthetic_request_state( $request_state );
@@ -497,7 +496,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 						$validation['status']  = $challenge_limited ? 'limited' : 'pass';
 						$validation['message'] = $challenge_limited
 							? __( 'Standard Gravity Forms fields passed local validation. Browser challenge verification was excluded because reCAPTCHA or Turnstile requires a real browser token. No entry, add-on feed, confirmation, or real notification was created.', 'site-assurance' )
-							: __( 'Test values passed Gravity Forms field validation. Akismet was excluded only for this authorized local check, and WP Armour’s browser-added field was supplied when available. No entry, add-on feed, confirmation, or real notification was created.', 'site-assurance' );
+							: __( 'Test values passed Gravity Forms field validation. Browser-only honeypot and speed checks, Akismet, and supported anti-spam integrations were excluded only for this authorized local check. No entry, add-on feed, confirmation, or real notification was created.', 'site-assurance' );
 						$can_test_notification = true;
 					} else {
 						$failures = $this->summarize_validation_failures( $result );
@@ -525,7 +524,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 						// remains the end-to-end operational check.
 						$can_test_notification = true;
 						$validation['status']  = 'limited';
-						$validation['message'] = __( 'The local API check could not evaluate a multi-part field such as Name because a Gravity Forms validation component expected a single value. This does not prevent the cloud browser test: SiteAssure can still submit the rendered public form and confirm its notification email.', 'site-assurance' );
+						$validation['message'] = __( 'The local validation-only check could not evaluate a field because a Gravity Forms validation component received multiple values where it expected one. The cloud browser test can still submit the rendered public form and confirm its notification email.', 'site-assurance' );
 					} else {
 						$validation['status']  = 'critical';
 						$validation['message'] = sprintf( /* translators: %s: error message. */ __( 'Gravity Forms validation could not complete: %s', 'site-assurance' ), $message );
@@ -541,6 +540,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 			$challenge = $this->manager->inspect_form_challenge_frontend( $form, isset( $presence['body'] ) ? $presence['body'] : '' );
 			$runtime['last_validation_check_at']   = $now;
 			$runtime['validation_status']          = $validation['status'];
+			$runtime['validation_diagnostics']     = $validation_attempted ? $this->manager->gravity_forms_validation_trace() : array();
 			$runtime['validation_message']         = $validation['message'];
 			$runtime['validation_diagnostic_source'] = isset( $validation['diagnostic_source'] ) ? sanitize_text_field( $validation['diagnostic_source'] ) : '';
 			$runtime['last_notification_check_at'] = $now;
@@ -746,8 +746,9 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 		foreach ( (array) $this->array_value( $form, 'fields', array() ) as $field ) {
 			$field_id   = absint( is_object( $field ) ? $field->id : $this->array_value( $field, 'id' ) );
 			$type       = sanitize_key( (string) ( is_object( $field ) ? $field->type : $this->array_value( $field, 'type' ) ) );
-			$input_type = sanitize_key( (string) ( is_object( $field ) && isset( $field->inputType ) ? $field->inputType : $type ) );
+			$input_type = SiteAssure_Gravity_Forms_Safety::field_input_type( $field );
 			$required   = ! empty( is_object( $field ) ? $field->isRequired : $this->array_value( $field, 'isRequired' ) );
+			$input_types[ $field_id ] = $input_type;
 			if ( ! $field_id || in_array( $type, array( 'html', 'section', 'page' ), true ) ) {
 				continue;
 			}
@@ -767,11 +768,18 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 				continue;
 			}
 
-			$input_defs = is_object( $field ) && isset( $field->inputs ) && is_array( $field->inputs ) ? $field->inputs : array();
+			$date_parts = $this->date_field_parts( $field, $field_id );
+			if ( $date_parts ) {
+				$inputs[ 'input_' . $field_id ] = array_column( $date_parts, 'value' );
+				$input_types[ $field_id ] = 'date_parts';
+				continue;
+			}
+			$input_defs = $this->compound_input_definitions( $field, $input_type );
 			if ( 'checkbox' === $input_type ) {
 				$choice = $this->first_choice( $field );
-				if ( $choice ) {
-					$sub_id = $this->input_definition_id( $input_defs ? $input_defs[0] : null, $field_id . '.1' );
+				$checkbox_inputs = (array) $this->field_property( $field, 'inputs', array() );
+				if ( '' !== $choice ) {
+					$sub_id = $this->input_definition_id( $checkbox_inputs ? $checkbox_inputs[0] : null, $field_id . '.1' );
 					$inputs[ 'input_' . str_replace( '.', '_', (string) $sub_id ) ] = $choice;
 				}
 				continue;
@@ -802,7 +810,10 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 				unset( $inputs[ $key ] );
 				continue;
 			}
-			$inputs[ $key ] = SiteAssure_Utils::sanitize_form_value( $value, $input_types[ (int) $matches[1] ] ?? 'text' );
+			$input_type = $input_types[ (int) $matches[1] ] ?? 'text';
+			$inputs[ $key ] = 'date_parts' === $input_type && is_array( $value )
+				? array_map( static function ( $part ) { return SiteAssure_Utils::sanitize_form_value( $part, 'integer' ); }, $value )
+				: SiteAssure_Utils::sanitize_form_value( $value, $input_type );
 		}
 		return array(
 			'inputs'            => $inputs,
@@ -814,6 +825,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 	/** @param string $type Field type. @param string $label Input label. @param mixed $field Field object. @return string */
 	private function sample_value( $type, $label, $field ) {
 		$label = strtolower( (string) $label );
+		if ( '' === $label && 'text' === $type ) $label = strtolower( (string) $this->field_property( $field, 'label', '' ) );
 		if ( false !== strpos( $label, 'email' ) || 'email' === $type ) {
 			$host = wp_parse_url( home_url( '/' ), PHP_URL_HOST );
 			return 'siteassure@' . ( $host ? $host : 'example.com' );
@@ -824,6 +836,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 		if ( false !== strpos( $label, 'last' ) ) {
 			return 'Assurance';
 		}
+		if ( 'text' === $type && preg_match( '/phone|mobile|telephone/', $label ) ) return '4165550142';
 		if ( false !== strpos( $label, 'month' ) ) {
 			return wp_date( 'm' );
 		}
@@ -870,7 +883,8 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 			case 'quantity':
 				return '1';
 			case 'date':
-				return wp_date( 'm/d/Y' );
+				$formats = array( 'mdy' => 'm/d/Y', 'dmy' => 'd/m/Y', 'dmy_dash' => 'd-m-Y', 'dmy_dot' => 'd.m.Y', 'ymd_slash' => 'Y/m/d', 'ymd_dash' => 'Y-m-d', 'ymd_dot' => 'Y.m.d' );
+				return wp_date( $formats[ $this->field_property( $field, 'dateFormat', 'mdy' ) ] ?? 'm/d/Y' );
 			case 'time':
 				return wp_date( 'g:i a' );
 			case 'consent':
@@ -893,7 +907,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 
 	/** @param mixed $field Field object. @return string */
 	private function first_choice( $field ) {
-		$choices = is_object( $field ) && isset( $field->choices ) && is_array( $field->choices ) ? $field->choices : array();
+		$choices = (array) $this->field_property( $field, 'choices', array() );
 		$fallback = '';
 		foreach ( $choices as $choice ) {
 			if ( ! is_array( $choice ) || ! empty( $choice['disabled'] ) || ! empty( $choice['isDisabled'] ) || ! empty( $choice['placeholder'] ) || ! empty( $choice['isPlaceholder'] ) ) {
@@ -911,6 +925,34 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 			}
 		}
 		return $fallback;
+	}
+
+	/** Read the same native metadata from GF_Field instances and API arrays. */
+	private function field_property( $field, $key, $default = '' ) {
+		return is_object( $field ) ? ( isset( $field->$key ) ? $field->$key : $default ) : $this->array_value( $field, $key, $default );
+	}
+
+	/** Scalar fields must never inherit stale multi-input definitions. */
+	private function compound_input_definitions( $field, $type ) {
+		return in_array( $type, array( 'name', 'address', 'email', 'time', 'consent' ), true ) ? (array) $this->field_property( $field, 'inputs', array() ) : array();
+	}
+
+	/** Native date dropdowns/fields post an ordered input_N[] array. */
+	private function date_field_parts( $field, $field_id ) {
+		if ( 'date' !== sanitize_key( (string) $this->field_property( $field, 'type' ) ) ) return array();
+		$date_type = sanitize_key( (string) $this->field_property( $field, 'dateType', 'datepicker' ) );
+		if ( ! in_array( $date_type, array( 'datedropdown', 'datefield' ), true ) ) return array();
+		$format = substr( (string) $this->field_property( $field, 'dateFormat', 'mdy' ), 0, 3 );
+		$order = array( 'm' => 'n', 'd' => 'j', 'y' => 'Y' );
+		$definitions = array_values( (array) $this->field_property( $field, 'inputs', array() ) );
+		$parts = array();
+		for ( $index = 0; $index < 3; ++$index ) {
+			$definition = $definitions[ $index ] ?? array();
+			$label = strtolower( (string) $this->field_property( $definition, 'label' ) );
+			$component = preg_match( '/year|yyyy|^yy$/', $label ) ? 'y' : ( preg_match( '/month|^mm$/', $label ) ? 'm' : ( preg_match( '/day|^dd$/', $label ) ? 'd' : ( $format[ $index ] ?? 'm' ) ) );
+			$parts[] = array( 'id' => $this->input_definition_id( $definition, $field_id . '.' . ( $index + 1 ) ), 'kind' => 'datedropdown' === $date_type ? 'select' : 'number', 'value' => wp_date( $order[ $component ] ?? 'n' ) );
+		}
+		return $parts;
 	}
 
 	/** @param array $notifications Notifications. @return bool */
@@ -1008,7 +1050,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 			}
 			++$summary['total'];
 			$type       = is_object( $field ) && isset( $field->type ) ? sanitize_key( (string) $field->type ) : sanitize_key( (string) $this->array_value( $field, 'type', '' ) );
-			$input_type = is_object( $field ) && isset( $field->inputType ) ? sanitize_key( (string) $field->inputType ) : sanitize_key( (string) $this->array_value( $field, 'inputType', $type ) );
+			$input_type = SiteAssure_Gravity_Forms_Safety::field_input_type( $field );
 			if ( $this->is_challenge_field_type( $type, $input_type ) ) {
 				++$summary['challenge'];
 			} else {

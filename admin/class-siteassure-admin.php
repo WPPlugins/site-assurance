@@ -77,6 +77,8 @@ class SiteAssure_Admin {
 	public function register() {
 		add_action( 'admin_menu', array( $this, 'menu' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'assets' ) );
+		add_action( 'in_admin_header', array( $this, 'isolate_onboarding_notices' ), PHP_INT_MAX );
+		add_filter( 'admin_body_class', array( $this, 'onboarding_body_class' ) );
 		add_action( 'wp_ajax_siteassure_run_scan', array( $this, 'ajax_run_scan' ) );
 		add_action( 'admin_post_siteassure_run_scan', array( $this, 'ajax_run_scan' ) );
 		add_action( 'wp_ajax_siteassure_onboarding_check_access', array( $this, 'ajax_onboarding_check_access' ) );
@@ -97,6 +99,7 @@ class SiteAssure_Admin {
 		add_action( 'admin_post_siteassure_retry_email_verification', array( $this, 'retry_email_verification' ) );
 		add_action( 'admin_post_siteassure_clear_activity', array( $this, 'clear_activity' ) );
 		add_action( 'admin_post_siteassure_export_report', array( $this, 'export_report' ) );
+		add_action( 'admin_post_siteassure_export_support_diagnostics', array( $this, 'export_support_diagnostics' ) );
 		add_action( 'admin_post_siteassure_cloud_request_pairing', array( $this, 'cloud_request_pairing' ) );
 		add_action( 'admin_post_siteassure_cloud_verify_pairing', array( $this, 'cloud_verify_pairing' ) );
 		add_action( 'admin_post_siteassure_cloud_resend_pairing', array( $this, 'cloud_resend_pairing' ) );
@@ -110,6 +113,18 @@ class SiteAssure_Admin {
 		add_action( 'admin_post_siteassure_cloud_disconnect', array( $this, 'cloud_disconnect' ) );
 		add_action( 'admin_init', array( $this, 'activation_redirect' ) );
 		add_action( 'admin_init', array( $this, 'maybe_redirect_to_onboarding' ), 20 );
+	}
+
+	/** Keep setup messages visible while isolating unrelated WordPress notices. */
+	public function onboarding_body_class( $classes ) {
+		$screen = get_current_screen();
+		return $screen && 'admin_page_site-assurance-onboarding' === $screen->id ? $classes . ' siteassure-onboarding-screen' : $classes;
+	}
+
+	public function isolate_onboarding_notices() {
+		$screen = get_current_screen();
+		if ( ! $screen || 'admin_page_site-assurance-onboarding' !== $screen->id ) return;
+		foreach ( array( 'admin_notices', 'all_admin_notices', 'network_admin_notices', 'user_admin_notices' ) as $hook ) remove_all_actions( $hook );
 	}
 
 	/**
@@ -2387,6 +2402,19 @@ class SiteAssure_Admin {
 	 *
 	 * @return void
 	 */
+	public function export_support_diagnostics() {
+		$this->guard();
+		check_admin_referer( 'siteassure_export_support_diagnostics' );
+		$export = new SiteAssure_Support_Diagnostics( $this->logger, $this->cloud );
+		$payload = $export->build();
+		nocache_headers();
+		header( 'Content-Type: application/json; charset=utf-8' );
+		header( 'X-Content-Type-Options: nosniff' );
+		header( 'Content-Disposition: attachment; filename="siteassure-plugin-diagnostics-' . gmdate( 'Y-m-d-His' ) . '.json"' );
+		echo wp_json_encode( $payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON download, allowlisted and minimized above.
+		exit;
+	}
+
 	public function render_diagnostics() {
 		$this->guard();
 		$latest = $this->normalize_latest_scan( $this->logger->get_latest_scan() );
@@ -2445,6 +2473,7 @@ class SiteAssure_Admin {
 				</section>
 			<?php endforeach; ?>
 		<?php endif; ?>
+		<section class="siteassure-card siteassure-section-card siteassure-section-card--spaced"><div class="siteassure-section-heading"><div><h2><?php esc_html_e( 'Support diagnostics', 'site-assurance' ); ?></h2><p><?php esc_html_e( 'Download local software, form-check, discovery and schedule details for support. Form submissions, email recipients, passwords, CAPTCHA keys and webhook destinations are excluded. Downloading does not run tests or send email.', 'site-assurance' ); ?></p></div><a class="siteassure-button siteassure-button--secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=siteassure_export_support_diagnostics' ), 'siteassure_export_support_diagnostics' ) ); ?>"><?php esc_html_e( 'Download', 'site-assurance' ); ?></a></div></section>
 		<?php
 		$this->page_end();
 	}
@@ -2739,8 +2768,8 @@ class SiteAssure_Admin {
 			<div class="siteassure-cloud-connection-dialog" role="dialog" aria-modal="true" aria-labelledby="siteassure-new-form-title" aria-describedby="siteassure-new-form-message" tabindex="-1">
 				<button type="button" class="siteassure-form-picker__close" data-dismiss-form-discovery aria-label="<?php esc_attr_e( 'Close', 'site-assurance' ); ?>">&times;</button>
 				<div class="siteassure-new-form-icon" aria-hidden="true"><?php echo wp_kses( $this->icon( 'form', 28 ), SiteAssure_Utils::icon_allowed_html() ); ?></div>
-				<h2 id="siteassure-new-form-title"><?php esc_html_e( 'New Form Detected', 'site-assurance' ); ?></h2>
-				<p id="siteassure-new-form-message"><?php esc_html_e( 'New form placement has been detected', 'site-assurance' ); ?></p>
+				<h2 id="siteassure-new-form-title"><?php esc_html_e( 'Form discovery update', 'site-assurance' ); ?></h2>
+				<p id="siteassure-new-form-message"><?php esc_html_e( 'A form or additional public form location was discovered', 'site-assurance' ); ?></p>
 				<div class="siteassure-new-form-actions"><button type="button" class="siteassure-button siteassure-button--primary" data-review-discovered-forms><?php esc_html_e( 'Review forms', 'site-assurance' ); ?></button></div>
 			</div>
 		</div>

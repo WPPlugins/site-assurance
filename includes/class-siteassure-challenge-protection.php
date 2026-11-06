@@ -11,6 +11,55 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class SiteAssure_Challenge_Protection {
 
+	/** Only specific findings on selected forms affect monitoring health. */
+	public static function monitoring_assessment( $challenge_inventory, $challenge_summary ) {
+		$detected_challenge = $challenge_summary['primary'] ?? null;
+		$challenge_forms = array();
+		foreach ( $challenge_inventory as $form ) {
+			if ( empty( $form['tracked'] ) || empty( $form['challenge'] ) || ! is_array( $form['challenge'] ) ) {
+				continue;
+			}
+			$runtime = isset( $form['runtime'] ) && is_array( $form['runtime'] ) ? $form['runtime'] : array();
+			$config_status = isset( $form['challenge']['status'] ) ? sanitize_key( $form['challenge']['status'] ) : 'neutral';
+			$frontend_status = isset( $runtime['challenge_frontend_status'] ) ? sanitize_key( $runtime['challenge_frontend_status'] ) : 'unknown';
+			if ( in_array( $config_status, array( 'warning', 'critical' ), true ) || in_array( $frontend_status, array( 'warning', 'critical' ), true ) ) {
+				$challenge_forms[] = array(
+					'name'    => sanitize_text_field( $form['title'] ),
+					'key'     => sanitize_text_field( $form['key'] ),
+					'url'     => SiteAssure_Utils::sanitize_form_monitor_url( $form['last_known_url'] ?? '' ),
+					'status'  => in_array( $config_status, array( 'warning', 'critical' ), true ) ? $config_status : $frontend_status,
+					'label'   => sanitize_text_field( isset( $form['challenge']['label'] ) ? $form['challenge']['label'] : __( 'Challenge protection', 'site-assurance' ) ),
+					'message' => sanitize_text_field( in_array( $config_status, array( 'warning', 'critical' ), true ) ? $form['challenge']['message'] : ( isset( $runtime['challenge_frontend_message'] ) ? $runtime['challenge_frontend_message'] : '' ) ),
+				);
+			}
+		}
+
+		$tracked_count = count( array_filter( $challenge_inventory, static function ( $form ) { return ! empty( $form['tracked'] ); } ) );
+		$integration_details = array();
+		foreach ( (array) ( $challenge_summary['integrations'] ?? array() ) as $integration ) {
+			$integration_details[] = array(
+				'id' => sanitize_key( $integration['id'] ?? '' ), 'name' => sanitize_text_field( $integration['name'] ?? '' ),
+				'configured' => ! empty( $integration['configured'] ), 'status' => sanitize_key( $integration['tone'] ?? 'info' ),
+				'scope' => sanitize_text_field( $integration['providers'] ?? '' ),
+				'message' => SiteAssure_Utils::sanitize_monitoring_diagnostic( $integration['message'] ?? '' ),
+			);
+		}
+		$details = array( 'scope' => $challenge_forms ? 'forms' : 'website', 'tracked_form_count' => $tracked_count,
+			'forms' => $challenge_forms, 'challenge' => $challenge_forms, 'integrations' => $integration_details );
+		$challenge_tone = $challenge_forms ? 'warning' : 'info';
+		if ( $challenge_forms ) {
+			$reasons = array_unique( array_filter( wp_list_pluck( $challenge_forms, 'message' ) ) );
+			$challenge_message = sprintf( /* translators: %d: monitored forms needing review. */ _n( '%d tracked form needs CAPTCHA protection review.', '%d tracked forms need CAPTCHA protection review.', count( $challenge_forms ), 'site-assurance' ), count( $challenge_forms ) ) . ' ' . implode( ' ', array_slice( $reasons, 0, 3 ) );
+		} elseif ( ! $tracked_count ) {
+			$challenge_message = __( 'No forms are selected for monitoring. Detected CAPTCHA integrations are listed for information only; their presence does not establish a conflict.', 'site-assurance' );
+		} else {
+			$challenge_message = $detected_challenge
+				? __( 'CAPTCHA integrations were detected. No configuration or rendering issue was identified for the tracked forms.', 'site-assurance' )
+				: __( 'No supported CAPTCHA integration was detected on the tracked forms. This is informational because other anti-spam protection may be active.', 'site-assurance' );
+		}
+		return array( 'tone' => $challenge_tone, 'message' => $challenge_message, 'details' => $details );
+	}
+
 	/**
 	 * Cached Really Simple CAPTCHA usage check.
 	 *
@@ -139,7 +188,7 @@ class SiteAssure_Challenge_Protection {
 			$same_type    = 1 === count( $unique_names );
 			$primary      = array(
 				'id'         => $same_type ? sanitize_key( $unique_names[0] ) : 'multiple',
-				'name'       => $same_type ? $unique_names[0] : __( 'Multiple detected', 'site-assurance' ),
+				'name'       => $same_type ? $unique_names[0] : __( 'Multiple CAPTCHA integrations', 'site-assurance' ),
 				'status'     => $warnings ? __( 'Review setup', 'site-assurance' ) : __( 'Detected', 'site-assurance' ),
 				'tone'       => $warnings ? 'warning' : 'info',
 				'providers'  => implode( ', ', $unique_names ),
