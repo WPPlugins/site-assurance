@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.97
+Stable tag: 0.21.98
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,10 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.21.98 =
+* Silently close protected-component incidents after an administrator stops monitoring the affected component and the remaining requirements are healthy.
+* Check forms in Popup Maker popups on verified public pages and clear stale checks of popup post URLs.
 
 = 0.21.97 =
 * Correct Gravity Forms no-feed eligibility and native field types when inputType is empty.

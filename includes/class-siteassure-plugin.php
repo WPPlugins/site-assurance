@@ -175,6 +175,9 @@ class SiteAssure_Plugin {
 		SiteAssure_Activator::schedule_scan();
 		$this->capabilities->maybe_seed_defaults();
 		$this->fatal_assurance->reconcile_upgrade( $installed );
+		if ( version_compare( $installed, '0.21.98', '<' ) ) {
+			$this->capabilities->reconcile_healthy_incidents( null, true, true );
+		}
 		if ( version_compare( $installed, '0.21.67', '<' ) ) {
 			$this->form_auditor->upgrade_form_url_discovery();
 		}

@@ -6655,10 +6655,20 @@ class SiteAssure_Form_Auditor {
 	 */
 	public function merge_rendered_form_placements( $provider, $form_id, $placements, $identifiers = array() ) {
 		$merged = array();
+		$has_popup_template = false;
 		foreach ( array_merge( (array) $placements, $this->get_rendered_form_placements( $provider, $form_id, $identifiers ) ) as $placement ) {
 			$key = ! empty( $placement['url'] ) ? strtolower( untrailingslashit( $placement['url'] ) ) : 'post:' . absint( $placement['id'] ?? 0 );
 			if ( '' !== $key ) {
 				$merged[ $key ] = $placement;
+			}
+			$has_popup_template = $has_popup_template || ( 'popup' === ( $placement['type'] ?? '' ) && ! empty( $placement['is_template'] ) );
+		}
+		if ( $has_popup_template ) {
+			// A site-wide popup may have hundreds of rendered placements. Use the
+			// homepage first when discovery has confirmed this exact form there.
+			$home = strtolower( untrailingslashit( home_url( '/' ) ) );
+			if ( ! empty( $merged[ $home ]['discovered_rendered'] ) && empty( $merged[ $home ]['is_template'] ) ) {
+				$merged = array( $home => $merged[ $home ] ) + $merged;
 			}
 		}
 		return array_values( $merged );
@@ -7462,10 +7472,10 @@ class SiteAssure_Form_Auditor {
 		return $visible;
 	}
 
-	/** Post types that store reusable builder templates rather than public pages. */
-	private function form_template_post_types() {
+	/** Post types that store reusable templates and popups. */
+	public function form_template_post_types() {
 		return array(
-			'wp_template', 'wp_template_part', 'wp_block',
+			'wp_template', 'wp_template_part', 'wp_block', 'popup',
 			'et_pb_layout', 'et_theme_builder', 'et_template', 'et_header_layout', 'et_body_layout', 'et_footer_layout',
 			'elementor_library', 'fl-builder-template', 'fl-theme-layout',
 			'ct_template', 'bricks_template', 'breakdance_template', 'fusion_template', 'layouts',

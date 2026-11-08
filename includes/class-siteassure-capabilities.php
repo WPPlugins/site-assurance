@@ -469,7 +469,8 @@ class SiteAssure_Capabilities {
 
 		$capabilities = array();
 		foreach ( $members as $id => $plugins ) {
-			if ( ! array_intersect( array_keys( $plugins ), $selected ) ) {
+			$required = array_intersect_key( $plugins, array_fill_keys( $selected, true ) );
+			if ( ! $required ) {
 				continue;
 			}
 			$definition = $this->get_family_definition( $id );
@@ -484,7 +485,7 @@ class SiteAssure_Capabilities {
 					'category'         => $definition['category'],
 					'source'           => 'automatic',
 					'enabled'          => 1,
-					'required_plugins' => $plugins,
+					'required_plugins' => $required,
 					'optional_plugins' => array(),
 					'page_url'         => $page_url,
 				),
@@ -673,17 +674,23 @@ class SiteAssure_Capabilities {
 	 *
 	 * @param array|null $results Current protected results; null evaluates them.
 	 * @param bool       $suppress_notifications Suppress administrative repairs.
+	 * @param bool       $retired_only Only close incidents removed from protection.
 	 * @return array Resolved checks, retaining the incident's notification policy.
 	 */
-	public function reconcile_healthy_incidents( $results = null, $suppress_notifications = false ) {
-		$results  = null === $results ? $this->evaluate() : $results;
+	public function reconcile_healthy_incidents( $results = null, $suppress_notifications = false, $retired_only = false ) {
+		$settings = SiteAssure_Utils::get_settings();
+		$results  = null === $results ? $this->evaluate( $settings ) : $results;
 		$healthy  = array();
 		$resolved = array();
 		$paused   = $this->get_paused_plugins();
+		$current  = array();
+		$protected = array_fill_keys( (array) $settings['protected_plugins'], true );
 
 		foreach ( (array) $results as $id => $result ) {
+			$check_id = 'protected_' . sanitize_key( str_replace( ':', '_', $id ) );
+			$current[ $check_id ] = $result;
 			if ( 'pass' === $result['status'] && ! empty( $result['recovery_confirmed'] ) ) {
-				$healthy[ 'protected_' . sanitize_key( str_replace( ':', '_', $id ) ) ] = $result;
+				$healthy[ $check_id ] = $result;
 			}
 			// A component may have an older standalone incident from before it was
 			// grouped into a capability. Confirm that component independently.
@@ -691,6 +698,7 @@ class SiteAssure_Capabilities {
 				continue;
 			}
 			foreach ( $result['capability']['required_plugins'] as $plugin => $name ) {
+				$protected[ $plugin ] = true;
 				$state = $this->plugin_status( $plugin, $paused );
 				if ( 'active' !== $state['reason'] ) {
 					continue;
@@ -702,40 +710,51 @@ class SiteAssure_Capabilities {
 				);
 			}
 		}
-		if ( ! $healthy ) {
-			return $resolved;
-		}
-
 		foreach ( $this->logger->get_active_incidents( 500 ) as $incident ) {
 			$context = isset( $incident['context'] ) && is_array( $incident['context'] ) ? $incident['context'] : array();
 			$id      = isset( $context['check_id'] ) ? sanitize_key( $context['check_id'] ) : '';
-			if ( 'capabilities' !== $incident['area'] || ! isset( $healthy[ $id ] ) ) {
+			if ( 'capabilities' !== $incident['area'] || 0 !== strpos( $id, 'protected_' ) ) {
 				continue;
 			}
-			$result  = $healthy[ $id ];
 			$old     = isset( $context['details'] ) && is_array( $context['details'] ) ? $context['details'] : array();
+			$prior   = isset( $old['result'] ) && is_array( $old['result'] ) ? $old['result'] : array();
+			$original = ! empty( $prior['plugin'] ) ? array( $prior['plugin'] => true )
+				: (array) ( $prior['capability']['required_plugins'] ?? array() );
+			$retired = ! empty( $settings['protected_plugins_initialized'] ) && array_diff_key( $original, $protected )
+				&& ( isset( $current[ $id ] ) ? isset( $healthy[ $id ] ) : ! array_intersect_key( $original, $protected ) );
+			if ( ! $retired && ( $retired_only || ! isset( $healthy[ $id ] ) ) ) {
+				continue;
+			}
+			$result  = $healthy[ $id ] ?? $prior;
+			$message = $retired
+				? __( 'Monitoring for the affected protected component was stopped by an administrator.', 'site-assurance' )
+				: $result['message'];
 			$details = array( 'result' => $result );
-			if ( $suppress_notifications || ! empty( $old['notification_suppressed'] ) || ! empty( $old['result']['notification_suppressed'] ) ) {
+			if ( $retired ) {
+				$details['monitor_removed'] = true;
+				$details['notification_suppressed'] = true;
+				$details['suppression_reason'] = 'monitor_removed_by_administrator';
+			} elseif ( $suppress_notifications || ! empty( $old['notification_suppressed'] ) || ! empty( $prior['notification_suppressed'] ) ) {
 				$details['notification_suppressed'] = true;
 				$details['suppression_reason'] = $suppress_notifications ? 'administrative_incident_reconciliation' : 'intentional_admin_deactivation';
 			}
-			$incident_id = $this->logger->resolve_incident_by_id( $incident['id'], $result['message'] );
+			$incident_id = $this->logger->resolve_incident_by_id( $incident['id'], $message );
 			if ( ! $incident_id ) {
 				continue;
 			}
 			$check = array(
 				'id' => $id, 'category' => 'capabilities', 'status' => 'pass',
-				'title' => $result['title'], 'message' => $result['message'],
+				'title' => $incident['title'], 'message' => $message,
 				'details' => $details, 'incident_id' => $incident_id,
 			);
 			$resolved[] = $check;
 			$this->logger->log_event(
-				'protected_component_recovered', 'pass',
-				sprintf(
+				$retired ? 'protected_component_monitoring_stopped' : 'protected_component_recovered', 'pass',
+				$retired ? __( 'Protected component monitoring stopped', 'site-assurance' ) : sprintf(
 					/* translators: %s: component name. */
-					__( '%s recovered', 'site-assurance' ), $result['title']
+					__( '%s recovered', 'site-assurance' ), $check['title']
 				),
-				$result['message'], array( 'area' => 'capabilities', 'check' => $check, 'incident_id' => $incident_id )
+				$message, array( 'area' => 'capabilities', 'check' => $check, 'incident_id' => $incident_id )
 			);
 		}
 		return $resolved;

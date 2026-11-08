@@ -2625,6 +2625,7 @@ class SiteAssure_Scanner {
 		);
 		$current_form_keys = $this->tracked_form_keys_from_settings( $settings );
 		$counts            = array( 'resolved' => 0, 'pages' => 0, 'forms' => 0 );
+		$counts['resolved'] += count( $this->capabilities->reconcile_healthy_incidents( $this->capabilities->evaluate( $settings ), true, true ) );
 
 		foreach ( $this->logger->get_active_incidents( 500 ) as $incident ) {
 			$context = isset( $incident['context'] ) && is_array( $incident['context'] ) ? $incident['context'] : array();
@@ -2854,6 +2855,20 @@ class SiteAssure_Scanner {
 			}
 		}
 
+		if ( ! $presence_only ) {
+			$protected_results = array();
+			foreach ( $current['checks'] as $check ) {
+				if ( 'capabilities' === $check['category'] && ! empty( $check['details']['result']['id'] ) ) {
+					$result = $check['details']['result'];
+					$protected_results[ $result['id'] ] = $result;
+				}
+			}
+			foreach ( $this->capabilities->reconcile_healthy_incidents( $protected_results ) as $resolution ) {
+				$changes['resolved'][] = $resolution;
+				$resolved_ids[ SiteAssure_Utils::incident_identity( $resolution ) ] = true;
+			}
+		}
+
 		// Content-integrity findings require two explicit clean detector runs. A
 		// missing, skipped, or incomplete check resets the clean count without
 		// resolving the incident.
@@ -2902,10 +2917,8 @@ class SiteAssure_Scanner {
 			if ( isset( $resolved_ids[ $id ] ) ) {
 				continue;
 			}
-			if ( 0 === strpos( $old_check['id'], 'protected_' )
-				&& isset( $current_map[ $id ]['details']['result'] )
-				&& empty( $current_map[ $id ]['details']['result']['recovery_confirmed'] ) ) {
-				// A provisional pass while confirming inactivity is not recovery.
+			if ( 'capabilities' === $old_check['category'] && 0 === strpos( $old_check['id'], 'protected_' ) ) {
+				// Protected components are reconciled above against the current selection and runtime state.
 				continue;
 			}
 			if ( $this->is_retired_builder_form_inventory_check( $old_check ) ) {
@@ -2949,17 +2962,6 @@ class SiteAssure_Scanner {
 			);
 			$this->record_resolved_issue( $changes, $old_check, $resolved_check );
 		}
-
-		// Reconcile persisted issues independently of the previous scan. Older
-		// versions could leave an open incident behind an already healthy baseline.
-		$protected_results = array();
-		foreach ( $current['checks'] as $check ) {
-			if ( 'capabilities' === $check['category'] && ! empty( $check['details']['result']['id'] ) ) {
-				$result = $check['details']['result'];
-				$protected_results[ $result['id'] ] = $result;
-			}
-		}
-		if ( ! $presence_only ) { $changes['resolved'] = array_merge( $changes['resolved'], $this->capabilities->reconcile_healthy_incidents( $protected_results ) ); }
 
 		if ( $presence_only ) { return $changes; }
 		if ( $next_content_recoveries ) {

@@ -998,9 +998,8 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 		$url               = '';
 		$template_fallback = false;
 		foreach ( (array) $form['placements'] as $placement ) {
-			if ( empty( $placement['is_template'] ) && ! empty( $placement['url'] ) ) {
+			if ( ! $url && empty( $placement['is_template'] ) && ! empty( $placement['url'] ) ) {
 				$url = $placement['url'];
-				break;
 			}
 			if ( ! empty( $placement['is_template'] ) ) {
 				$template_fallback = true;

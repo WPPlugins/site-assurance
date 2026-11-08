@@ -246,13 +246,7 @@ abstract class SiteAssure_Form_Adapter_Abstract implements SiteAssure_Form_Adapt
 
 		// The query joins only constant LIKE placeholders; every needle and the table identifier is prepared.
 		$rows           = $wpdb->get_results( $wpdb->prepare( $sql, $args ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$template_types = array(
-			'wp_template', 'wp_template_part', 'wp_block',
-			'et_pb_layout', 'et_theme_builder', 'et_template', 'et_header_layout', 'et_body_layout', 'et_footer_layout',
-			'elementor_library', 'fl-builder-template', 'fl-theme-layout',
-			'ct_template', 'bricks_template', 'breakdance_template', 'fusion_template',
-			'kadence_element', 'generatepress_elements', 'astra-advanced-hook',
-		);
+		$template_types = $this->manager->form_template_post_types();
 		$placements     = array();
 
 		foreach ( (array) $rows as $row ) {
