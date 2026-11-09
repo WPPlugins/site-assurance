@@ -146,7 +146,7 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 			return;
 		}
 		if ( $this->manager->is_cloud_wpforms_test_running() ) {
-			$this->manager->record_wpforms_cloud_submission_complete( $form_id, absint( $entry_id ), $form_data );
+			$this->manager->record_wpforms_cloud_submission_complete( $form_id, absint( $entry_id ), $form_data, $fields );
 			return;
 		}
 		$title = isset( $form_data['settings']['form_title'] ) ? $form_data['settings']['form_title'] : get_the_title( $form_id );
@@ -254,7 +254,8 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 			$base     = 'wpforms[fields][' . $field_id . ']';
 			if ( 'file-upload' === $type ) {
 				$upload = $this->upload_metadata( $field );
-				$fields[] = array( 'name' => $base, 'kind' => 'file', 'value' => '', 'values' => array(), 'required' => $required, 'upload' => $upload );
+				$mode = 'modern' === ( $field['style'] ?? '' ) ? 'modern' : 'classic';
+				$fields[] = array( 'name' => $base, 'kind' => 'file', 'value' => '', 'values' => array(), 'required' => $required, 'upload' => $upload, 'upload_mode' => $mode );
 				continue;
 			}
 			if ( 'name' === $type ) {
@@ -326,6 +327,7 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 			'form_selector'             => '#wpforms-form-' . $form_id,
 			'submit_selector'           => '#wpforms-submit-' . $form_id,
 			'ajax_enabled'              => ! empty( $settings['ajax_submit'] ),
+			'ajax_url'                  => esc_url_raw( admin_url( 'admin-ajax.php' ) ),
 			'entry_storage_expected'    => ! $is_lite && ! $storage_disabled,
 			'confirmation_type'         => $confirmation['type'],
 			'confirmation_url'          => $confirmation['url'],
@@ -692,7 +694,9 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 
 		try {
 			$method = new ReflectionMethod( $process, 'entry_email' );
-			if ( ! $method->isPublic() || $method->getNumberOfParameters() < 3 || $method->getNumberOfRequiredParameters() > 3 ) {
+			$parameters = $method->getParameters();
+			$accepts_entry_id = isset( $parameters[3] ) && 'entry_id' === $parameters[3]->getName();
+			if ( ! $method->isPublic() || count( $parameters ) < 3 || $method->getNumberOfRequiredParameters() > ( $accepts_entry_id ? 4 : 3 ) ) {
 				return array( 'status' => 'unknown', 'message' => __( 'Notification handoff testing is not compatible with this WPForms processor version. Configuration and real submissions are still monitored.', 'site-assurance' ), 'count' => 0 );
 			}
 		} catch ( ReflectionException $exception ) {
@@ -717,7 +721,11 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 
 		add_filter( 'wpforms_tasks_entry_emails_trigger_send_same_process', '__return_true', PHP_INT_MAX );
 		try {
-			$method->invoke( $process, $fields, $entry, $form_data );
+			$args = array( $fields, $entry, $form_data );
+			if ( $accepts_entry_id ) {
+				$args[] = 0;
+			}
+			$method->invokeArgs( $process, $args );
 			$intercept       = $this->manager->end_notification_handoff_test();
 			$result['count'] = $intercept['count'];
 			if ( $intercept['count'] > 0 && 0 === $intercept['invalid'] ) {
@@ -818,6 +826,9 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 	/** @param array $field WPForms field configuration. @return mixed */
 	private function sample_wpforms_value( $field ) {
 		$type = isset( $field['type'] ) ? sanitize_key( $field['type'] ) : 'text';
+		if ( 'file-upload' === $type ) {
+			return array();
+		}
 		if ( 'email' === $type ) {
 			return 'siteassure@example.com';
 		}

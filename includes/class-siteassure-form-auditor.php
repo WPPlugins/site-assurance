@@ -234,6 +234,7 @@ class SiteAssure_Form_Auditor {
 		add_filter( 'elementor_pro/forms/validation/skip_types', array( $this, 'skip_authorized_elementor_challenge_types' ), PHP_INT_MAX, 1 );
 		add_filter( 'wpcf7_skip_spam_check', array( $this, 'skip_spam_for_authorized_cloud_test' ), PHP_INT_MAX, 1 );
 		add_filter( 'wpforms_process_bypass_captcha', array( $this, 'bypass_wpforms_captcha_for_authorized_test' ), PHP_INT_MAX, 3 );
+		add_filter( 'wpforms_process_anti_spam_honeypot_bypass', array( $this, 'bypass_wpforms_honeypot_for_authorized_test' ), PHP_INT_MAX, 3 );
 		add_filter( 'wpforms_frontend_recaptcha_disable', array( $this, 'disable_wpforms_frontend_captcha_for_authorized_test' ), PHP_INT_MAX, 1 );
 		add_filter( 'wpforms_frontend_form_data', array( $this, 'disable_wpforms_form_captcha_for_authorized_test' ), PHP_INT_MAX, 1 );
 		add_filter( 'wpforms_process_before_form_data', array( $this, 'disable_wpforms_form_captcha_for_authorized_test' ), PHP_INT_MAX, 1 );
@@ -517,6 +518,8 @@ class SiteAssure_Form_Auditor {
 			'entry_cleanup_reason' => 'not_applicable',
 			'wpforms_native_entry_save_preserved' => false,
 			'wpforms_provider_recipient_rerouted' => false,
+			'wpforms_upload_root' => $context['wpforms_upload_root'] ?? '',
+			'wpforms_modern_upload_fields' => $context['wpforms_modern_upload_fields'] ?? array(),
 			'upload_count'       => count( $upload_evidence ),
 			'upload_success_count' => count( $successful_uploads ),
 			'upload_evidence'    => $upload_evidence,
@@ -973,7 +976,7 @@ class SiteAssure_Form_Auditor {
 	}
 
 	/** Record successful WPForms processing, entry creation, and confirmation type. */
-	public function record_wpforms_cloud_submission_complete( $form_id, $entry_id, $form_data = array() ) {
+	public function record_wpforms_cloud_submission_complete( $form_id, $entry_id, $form_data = array(), $fields = array() ) {
 		if ( ! $this->is_cloud_wpforms_test_running() || absint( $form_id ) !== absint( $this->cloud_form_test_context['form_id'] ) ) {
 			return;
 		}
@@ -988,6 +991,16 @@ class SiteAssure_Form_Auditor {
 		$this->cloud_form_test_context['entry_cleanup']      = absint( $entry_id ) > 0 ? 'retained' : 'not_applicable';
 		$this->cloud_form_test_context['entry_cleanup_reason'] = absint( $entry_id ) > 0 ? 'pending' : 'not_applicable';
 		$this->cloud_form_test_context['provider_result_observed_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' );
+		$upload_root = $this->cloud_form_test_context['wpforms_upload_root'];
+		if ( $upload_root ) {
+			$modern_fields = $this->cloud_form_test_context['wpforms_modern_upload_fields'];
+			$uploads = SiteAssure_WPForms_Test_Uploads::receipt( $upload_root, $modern_fields, $fields );
+			$this->cloud_form_test_context['upload_evidence'] = array_merge( $this->cloud_form_test_context['upload_evidence'], $uploads );
+			$this->cloud_form_test_context['upload_count'] += count( $uploads );
+			$this->cloud_form_test_context['upload_success_count'] += count( $uploads );
+			$this->cloud_form_test_context['upload_expected_field_count'] = count( $modern_fields );
+			$this->cloud_form_test_context['upload_processed_field_count'] = count( $uploads );
+		}
 
 		$settings      = isset( $form_data['settings'] ) && is_array( $form_data['settings'] ) ? $form_data['settings'] : array();
 		$confirmations = isset( $settings['confirmations'] ) && is_array( $settings['confirmations'] ) ? $settings['confirmations'] : array();
@@ -1970,6 +1983,19 @@ class SiteAssure_Form_Auditor {
 		return $authorized ? true : $bypass;
 	}
 
+	/** Exempt only the signed submission from the provider's honeypot. */
+	public function bypass_wpforms_honeypot_for_authorized_test( $bypass, $form_data, $entry ) {
+		if ( ! $this->is_cloud_wpforms_test_running() || ! in_array( $this->cloud_form_test_context['request_transport'], array( 'wpforms_ajax', 'standard_post' ), true ) ) {
+			return $bypass;
+		}
+		$form_id = absint( $form_data['id'] ?? 0 );
+		if ( ! $form_id || $form_id !== absint( $this->cloud_form_test_context['form_id'] ) || $form_id !== absint( $entry['id'] ?? 0 ) ) {
+			return $bypass;
+		}
+		$this->record_cloud_antispam_bypass( 'form_provider', 'wpforms_process_anti_spam_honeypot_bypass' );
+		return true;
+	}
+
 	/** Disable frontend CAPTCHA initialization on the signed browser page only. */
 	public function disable_wpforms_frontend_captcha_for_authorized_test( $disabled ) {
 		if ( $disabled || ! $this->is_cloud_wpforms_test_running() ) {
@@ -2000,6 +2026,13 @@ class SiteAssure_Form_Auditor {
 			$form_data['settings'] = array();
 		}
 		$form_data['settings']['recaptcha'] = '0';
+		if ( ! empty( $this->cloud_form_test_context['wpforms_upload_root'] ) ) {
+			foreach ( $form_data['fields'] ?? array() as $id => $field ) {
+				if ( 'file-upload' === ( $field['type'] ?? '' ) ) {
+					$form_data['fields'][ $id ]['media_library'] = '0';
+				}
+			}
+		}
 		return $form_data;
 	}
 
@@ -3703,6 +3736,7 @@ class SiteAssure_Form_Auditor {
 		$summary = array(
 			'tracked'                 => 0,
 			'validation_supported'    => 0,
+			'validation_unavailable'  => 0,
 			'validation_unknown'      => 0,
 			'validation_pass'         => 0,
 			'validation_limited'      => 0,
@@ -3747,18 +3781,18 @@ class SiteAssure_Form_Auditor {
 				'provider' => sanitize_key( isset( $form['provider'] ) ? $form['provider'] : '' ),
 				'id'       => sanitize_text_field( isset( $form['id'] ) ? (string) $form['id'] : '' ),
 				'title'    => sanitize_text_field( isset( $form['title'] ) ? $form['title'] : $form_key ),
+				'url'      => $this->get_form_evidence_url( $form ),
 			);
 
-			$cloud_submission = $this->get_cloud_transaction_signal( $runtime, 'submission' );
-			if ( ! empty( $capabilities['validation_check'] ) || ( ! empty( $form['transaction_supported'] ) && ! empty( $cloud_submission['available'] ) ) ) {
+			if ( ! empty( $capabilities['validation_check'] ) ) {
 				++$summary['validation_supported'];
-				$validation_status = ! empty( $capabilities['validation_check'] )
-					? ( isset( $runtime['validation_status'] ) ? sanitize_key( $runtime['validation_status'] ) : 'unknown' )
-					: $cloud_submission['status'];
+				$validation_status = isset( $runtime['validation_status'] ) ? sanitize_key( $runtime['validation_status'] ) : 'unknown';
 				$this->increment_summary_status( $summary, 'validation', $validation_status );
 				if ( in_array( $validation_status, array( 'warning', 'critical' ), true ) ) {
 					$summary['validation_attention_forms'][] = $form_reference;
 				}
+			} else {
+				++$summary['validation_unavailable'];
 			}
 
 			$notification = $this->get_effective_notification_signal(
@@ -3824,6 +3858,20 @@ class SiteAssure_Form_Auditor {
 		}
 
 		return $summary;
+	}
+
+	/** Use an observed public placement in scan findings and notifications. */
+	public function get_form_evidence_url( $form ) {
+		$runtime = $form['runtime'] ?? array();
+		if ( 'pass' === ( $runtime['presence_status'] ?? '' ) && ! empty( $runtime['presence_url'] ) ) {
+			return SiteAssure_Utils::sanitize_monitor_url( $runtime['presence_url'] );
+		}
+		foreach ( (array) ( $form['placements'] ?? array() ) as $placement ) {
+			if ( empty( $placement['is_template'] ) && ! empty( $placement['discovered_rendered'] ) && ! empty( $placement['url'] ) ) {
+				return SiteAssure_Utils::sanitize_monitor_url( $placement['url'] );
+			}
+		}
+		return '';
 	}
 
 	/**
@@ -6099,7 +6147,7 @@ class SiteAssure_Form_Auditor {
 	private function is_wp_armour_active() {
 		return function_exists( 'wpa_check_is_spam' )
 			|| function_exists( 'wpa_get_honeypot_field_name' )
-			|| $this->active_plugin_matches( array( 'honeypot/', 'wp-armour', 'wp_armour' ) );
+			|| $this->active_plugin_matches( array( 'honeypot/', 'wp-armour/', 'wp-armour-extended/', 'wp_armour/', 'wp_armour_extended/' ), true );
 	}
 
 	/** Determine whether the CleanTalk anti-spam plugin is active. */
@@ -6115,7 +6163,7 @@ class SiteAssure_Form_Auditor {
 	 * @param array $needles Plugin basenames or fragments.
 	 * @return bool
 	 */
-	private function active_plugin_matches( $needles ) {
+	private function active_plugin_matches( $needles, $prefix_only = false ) {
 		$plugins = (array) get_option( 'active_plugins', array() );
 		if ( is_multisite() ) {
 			$plugins = array_merge( $plugins, array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
@@ -6124,7 +6172,7 @@ class SiteAssure_Form_Auditor {
 			$plugin = strtolower( (string) $plugin );
 			foreach ( (array) $needles as $needle ) {
 				$needle = strtolower( (string) $needle );
-				if ( '' !== $needle && ( $plugin === $needle || false !== strpos( $plugin, $needle ) ) ) {
+				if ( '' !== $needle && ( $prefix_only ? 0 === strpos( $plugin, $needle ) : false !== strpos( $plugin, $needle ) ) ) {
 					return true;
 				}
 			}

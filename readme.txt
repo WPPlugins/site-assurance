@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.98
+Stable tag: 0.21.100
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,14 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.21.100 =
+* Correct local WPForms notification checks for forms with file upload fields.
+
+= 0.21.99 =
+* Support authorized WPForms Modern upload tests with the SiteAssure VPS runner and improve WPForms anti-spam and notification handoff compatibility.
+* Separate local form validation from cloud submission results and include verified form locations in scan findings.
+* Highlight form audit results and make the Cloud step's verification controls easier to find.
 
 = 0.21.98 =
 * Silently close protected-component incidents after an administrator stops monitoring the affected component and the remaining requirements are healthy.

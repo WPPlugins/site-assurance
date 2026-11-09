@@ -2645,6 +2645,10 @@ body[class*="site-assurance"] #wpfooter {
     background: transparent;
 }
 
+.siteassure-form-audit-issue {
+    background: var(--sa-critical-soft);
+}
+
 .siteassure-form-audit-issue + .siteassure-form-audit-issue {
     margin-top: 7px;
 }
@@ -2671,7 +2675,7 @@ body[class*="site-assurance"] #wpfooter {
     align-items: center;
     color: #166534;
     border-color: transparent;
-    background: transparent;
+    background: var(--sa-info-soft);
 }
 
 .siteassure-mail-test-card {
@@ -4208,6 +4212,14 @@ body[class*="site-assurance"] #wpfooter {
     margin-top: 10px;
 }
 
+.siteassure-onboarding__actions--cloud {
+    justify-content: flex-start;
+}
+
+.siteassure-onboarding__send-code {
+    background: var(--sa-info-soft);
+}
+
 .siteassure-onboarding-skip {
     padding-top: 22px;
     border-top: 1px solid var(--sa-border);
@@ -4298,6 +4310,12 @@ body[class*="site-assurance"] #wpfooter {
     .siteassure-onboarding-skip .siteassure-button {
         width: 100%;
         justify-content: center;
+    }
+    .siteassure-onboarding__actions--cloud {
+        align-items: flex-start;
+    }
+    .siteassure-onboarding__actions--cloud .siteassure-button {
+        width: auto;
     }
     .siteassure-checkout-profile--onboarding .siteassure-checkout-profile__card {
         align-items: flex-start;

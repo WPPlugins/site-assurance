@@ -1825,9 +1825,10 @@ class SiteAssure_Scanner {
 			$critical_forms = array_values( array_filter( $provider_tracked, function ( $form ) { return 'critical' === $form['health']; } ) );
 			$warning_forms  = array_values( array_filter( $provider_tracked, function ( $form ) { return 'warning' === $form['health']; } ) );
 			$health_status  = $critical_forms ? 'critical' : ( $warning_forms ? 'warning' : 'pass' );
+			$attention_forms = array_merge( $critical_forms, $warning_forms );
 			$health_message = 'pass' === $health_status
 				? sprintf( /* translators: %d: form count. */ _n( '%d monitored form configuration passed the local audit.', '%d monitored form configurations passed the local audit.', count( $provider_tracked ), 'site-assurance' ), count( $provider_tracked ) )
-				: sprintf( /* translators: %1$d: critical form configuration count, %2$d: warning form configuration count. */ __( '%1$d critical and %2$d warning monitored form configurations need review.', 'site-assurance' ), count( $critical_forms ), count( $warning_forms ) );
+				: sprintf( /* translators: %d: form count. */ _n( '%d form configuration needs review.', '%d form configurations need review.', count( $attention_forms ), 'site-assurance' ), count( $attention_forms ) );
 
 			$checks[] = $this->check(
 				'form_configuration_health_' . $provider_id,
@@ -1844,12 +1845,13 @@ class SiteAssure_Scanner {
 								'provider' => sanitize_key( $form['provider'] ),
 								'id'       => sanitize_text_field( (string) $form['id'] ),
 								'title'    => sanitize_text_field( $form['title'] ),
+								'url'      => $this->form_auditor->get_form_evidence_url( $form ),
 								'health'   => sanitize_key( $form['health'] ),
 								'summary'  => sanitize_text_field( $form['summary'] ),
 								'issues'   => $form['issues'],
 							);
 						},
-						$provider_tracked
+						$attention_forms ? $attention_forms : $provider_tracked
 					),
 				)
 			);
@@ -1876,6 +1878,18 @@ class SiteAssure_Scanner {
 					__( 'Tracked form local validation', 'site-assurance' ),
 					$validation_message,
 					array( 'forms' => array_slice( (array) $operational['validation_attention_forms'], 0, 20 ) )
+				);
+			}
+
+			if ( $operational['validation_unavailable'] ) {
+				$unavailable = $operational['validation_unavailable'];
+				$checks[] = $this->check(
+					$operational['validation_supported'] ? 'form_validation_unavailable' : 'form_validation_health',
+					'forms',
+					'info',
+					__( 'Tracked form local validation', 'site-assurance' ),
+					sprintf( /* translators: %d: form count. */ _n( 'Local validation is unavailable for %d tracked form.', 'Local validation is unavailable for %d tracked forms.', $unavailable, 'site-assurance' ), $unavailable ),
+					array( 'local_validation_unavailable' => true )
 				);
 			}
 

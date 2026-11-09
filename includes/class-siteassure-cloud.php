@@ -66,6 +66,7 @@ class SiteAssure_Cloud {
 		add_action( 'init', array( $this, 'maybe_authorize_wpforms_form_test_request' ), 0 );
 		add_action( 'rest_api_init', array( $this, 'maybe_authorize_form_test_request' ), PHP_INT_MAX );
 		add_action( 'shutdown', array( $this, 'report_authorized_form_test_result' ), PHP_INT_MAX );
+		add_action( SiteAssure_WPForms_Test_Uploads::CLEANUP_HOOK, array( 'SiteAssure_WPForms_Test_Uploads', 'cleanup' ) );
 		add_filter( 'cron_schedules', array( $this, 'cron_schedules' ) );
 		add_action( 'init', array( $this, 'ensure_schedule' ), 30 );
 		add_action( 'siteassure_cloud_heartbeat', array( $this, 'send_heartbeat' ) );
@@ -1954,6 +1955,14 @@ class SiteAssure_Cloud {
 				$context['formidable_verification_mail_expected'] = ! empty( $profile['compatibility']['verification_mail_probe'] );
 			}
 			$context['used']                = false;
+			if ( 'wpforms' === $provider ) {
+				$context['wpforms_modern_upload_fields'] = array();
+				foreach ( $profile['fields'] as $field ) {
+					if ( 'modern' === ( $field['upload_mode'] ?? '' ) && preg_match( '/^wpforms\[fields\]\[(\d{1,10})\]$/D', $field['name'], $matches ) ) {
+						$context['wpforms_modern_upload_fields'][] = $matches[1];
+					}
+				}
+			}
 			set_transient( $this->form_test_transient_key( $run_id ), $context, 12 * MINUTE_IN_SECONDS );
 			$ready = $this->signed_request(
 				'POST',
@@ -2087,20 +2096,43 @@ class SiteAssure_Cloud {
 	 */
 	public function maybe_authorize_wpforms_form_test_request() {
 		$credentials = $this->request_form_test_credentials();
-		if ( ! $credentials['run_id'] || ! $credentials['token'] ) {
+		if ( ! $credentials['run_id'] && ! $credentials['token'] ) {
 			return;
 		}
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) && is_scalar( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) : 'GET';
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- Only classify the request before checking the signed token.
+		$action = isset( $_POST['action'] ) && is_string( $_POST['action'] ) ? sanitize_key( wp_unslash( $_POST['action'] ) ) : '';
+		$wpforms_post = 'POST' === $method && ( isset( $_POST['wpforms']['id'] ) || 'wpforms_submit' === $action || SiteAssure_WPForms_Test_Uploads::is_upload_action( $action ) );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
 		$stored = get_transient( $this->form_test_transient_key( $credentials['run_id'] ) );
+		if ( $wpforms_post && wp_doing_ajax() && SiteAssure_WPForms_Test_Uploads::is_upload_action( $action ) && ! empty( $stored['authorization_token'] ) ) {
+			$proof = isset( $_SERVER['HTTP_X_WP_SITEASSURE_UPLOAD_PROOF'] ) && is_string( $_SERVER['HTTP_X_WP_SITEASSURE_UPLOAD_PROOF'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_WP_SITEASSURE_UPLOAD_PROOF'] ) ) : '';
+			$expected = hash_hmac( 'sha256', "wpforms-modern-upload-v1\n" . (string) $stored['form_id'], (string) $stored['authorization_token'] );
+			if ( hash_equals( $expected, $proof ) ) {
+				$credentials['token'] = $stored['authorization_token'];
+			}
+		}
 		if ( ! is_array( $stored ) || ! in_array( sanitize_key( isset( $stored['provider'] ) ? $stored['provider'] : '' ), array( 'contact_form_7', 'wpforms', 'gravity_forms', 'formidable_forms', 'elementor_forms', 'divi_forms' ), true ) || empty( $stored['authorization_token'] ) || ! hash_equals( (string) $stored['authorization_token'], $credentials['token'] ) ) {
+			if ( $wpforms_post ) {
+				wp_send_json_error( array( 'code' => 'siteassure_wpforms_test_not_authorized' ), 409 );
+			}
 			return;
 		}
 		$context = $this->validate_form_test_token( $credentials['token'], $stored );
 		if ( is_wp_error( $context ) ) {
+			if ( $wpforms_post ) {
+				wp_send_json_error( array( 'code' => 'siteassure_wpforms_test_not_authorized' ), 409 );
+			}
 			return;
 		}
 
-		$method = isset( $_SERVER['REQUEST_METHOD'] ) && is_scalar( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) : 'GET';
 		$provider = sanitize_key( isset( $stored['provider'] ) ? $stored['provider'] : '' );
+		if ( $wpforms_post && ( 'wpforms' !== $provider || ! empty( $stored['used'] ) ) ) {
+			wp_send_json_error( array( 'code' => 'siteassure_wpforms_test_not_authorized' ), 409 );
+		}
+		if ( $wpforms_post && wp_doing_ajax() && $this->authorize_wpforms_test_upload( $stored, $context, $action ) ) {
+			return;
+		}
 		if ( in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
 			if ( 'contact_form_7' === $provider ) {
 				$this->form_auditor->authorize_cloud_cf7_test( $context );
@@ -2118,6 +2150,31 @@ class SiteAssure_Cloud {
 			return;
 		}
 		$this->maybe_authorize_form_test_submission( $provider, $credentials, $stored, $context );
+		if ( $wpforms_post && ! $this->authorized_form_test ) {
+			wp_send_json_error( array( 'code' => 'siteassure_wpforms_test_not_authorized' ), 409 );
+		}
+	}
+
+	/** Keep the final submission authorization available during a native upload. */
+	private function authorize_wpforms_test_upload( $stored, $context, $action ) {
+		if ( ! SiteAssure_WPForms_Test_Uploads::is_upload_action( $action ) ) {
+			return false;
+		}
+		// The caller has already authenticated the expiring SiteAssure test token.
+		// phpcs:disable WordPress.Security.NonceVerification.Missing
+		$form_id = $_POST['form_id'] ?? ( $_POST['formId'] ?? '' );
+		$field_id = $_POST['field_id'] ?? ( $_POST['fieldId'] ?? '' );
+		$uuid = $_POST['dzuuid'] ?? '';
+		$name = $_POST['name'] ?? '';
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+		if ( ! is_string( $form_id ) || ! is_string( $field_id ) || (string) $context['form_id'] !== $form_id
+			|| ! in_array( $field_id, $stored['wpforms_modern_upload_fields'] ?? array(), true )
+			|| ! is_string( $uuid ) || ! preg_match( '/^[a-zA-Z0-9-]{1,80}$/D', $uuid )
+			|| ! SiteAssure_WPForms_Test_Uploads::matches_fixture( $action, 'wpforms_' . $form_id . '_' . $field_id, $name, $_FILES )
+			|| ! SiteAssure_WPForms_Test_Uploads::isolate( $context['run_id'], true ) ) {
+			wp_send_json_error( array( 'code' => 'siteassure_wpforms_upload_not_authorized' ), 409 );
+		}
+		return true;
 	}
 
 	/** Authorize and consume one provider-specific form submission request. */
@@ -2168,6 +2225,19 @@ class SiteAssure_Cloud {
 		$stored_form_id = $this->is_string_form_provider( $provider ) ? sanitize_text_field( $stored['form_id'] ) : absint( $stored['form_id'] );
 		if ( ! $form_id || $form_id !== $stored_form_id ) {
 			return;
+		}
+		if ( 'wpforms' === $provider ) {
+			if ( wp_doing_ajax() && ( $_POST['action'] ?? '' ) !== 'wpforms_submit' ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The signed token has already been verified.
+				return;
+			}
+			$context['request_transport'] = wp_doing_ajax() ? 'wpforms_ajax' : 'standard_post';
+			$context['wpforms_modern_upload_fields'] = $stored['wpforms_modern_upload_fields'] ?? array();
+			if ( $context['wpforms_modern_upload_fields'] ) {
+				$context['wpforms_upload_root'] = SiteAssure_WPForms_Test_Uploads::isolate( $run_id, false );
+				if ( ! $context['wpforms_upload_root'] ) {
+					wp_send_json_error( array( 'code' => 'siteassure_wpforms_upload_not_prepared' ), 409 );
+				}
+			}
 		}
 
 		// Same-page CF7 step plugins may validate through their own REST route before
@@ -2287,6 +2357,13 @@ class SiteAssure_Cloud {
 			);
 			$payload['evidence']['result_recorded_at'] = $this->iso_now();
 			$payload['evidence']['result_report_attempt'] = 1;
+			if ( ! empty( $this->authorized_form_test['wpforms_upload_root'] ) ) {
+				$cleaned = SiteAssure_WPForms_Test_Uploads::cleanup( $run_id );
+				$payload['evidence']['upload_cleanup'] = $cleaned ? 'deleted' : 'failed';
+				if ( $cleaned ) {
+					wp_clear_scheduled_hook( SiteAssure_WPForms_Test_Uploads::CLEANUP_HOOK, array( $run_id ) );
+				}
+			}
 			$delivery = $this->signed_request(
 				'POST',
 				'form-tests/' . rawurlencode( $run_id ) . '/site-result',
