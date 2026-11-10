@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.100
+Stable tag: 0.21.102
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,12 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.21.102 =
+* Suppress frontend WPForms CAPTCHA on the signed, private test page and check active add-on settings when determining test eligibility.
+
+= 0.21.101 =
+* Authorize NinjaTeam Contact Form 7 step validation for the assigned cloud test and protect it from intermediate emails and partial-entry storage.
 
 = 0.21.100 =
 * Correct local WPForms notification checks for forms with file upload fields.

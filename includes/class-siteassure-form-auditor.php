@@ -5783,6 +5783,7 @@ class SiteAssure_Form_Auditor {
 				'implementation' => $ninja_active ? 'ninjateam_cf7_multi_step' : 'cf7mls_compatible',
 				'step_count'     => min( 12, max( 2, absint( $ninja_steps ) ) ),
 				'max_steps'      => 12,
+				'step_validation_url' => $ninja_active ? esc_url_raw( rest_url( 'cf7mls/v1/cf7mls_validation' ) ) : null,
 			);
 		}
 

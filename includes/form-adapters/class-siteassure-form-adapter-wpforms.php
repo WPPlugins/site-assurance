@@ -328,6 +328,7 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 			'submit_selector'           => '#wpforms-submit-' . $form_id,
 			'ajax_enabled'              => ! empty( $settings['ajax_submit'] ),
 			'ajax_url'                  => esc_url_raw( admin_url( 'admin-ajax.php' ) ),
+			'render_proof_supported'    => true,
 			'entry_storage_expected'    => ! $is_lite && ! $storage_disabled,
 			'confirmation_type'         => $confirmation['type'],
 			'confirmation_url'          => $confirmation['url'],
@@ -396,17 +397,69 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 		if ( ! empty( $workflow['multi_step'] ) && absint( $workflow['page_count'] ) > 12 ) {
 			return array( 'supported' => false, 'reason' => __( 'WPForms controlled transactions currently support up to 12 pages.', 'site-assurance' ) );
 		}
-		$encoded = wp_json_encode( $settings );
-		foreach ( array( 'user_registration', 'post_submissions', 'form_abandonment', 'save_resume', 'lead_forms' ) as $unsafe_setting ) {
-			if ( $encoded && false !== stripos( $encoded, $unsafe_setting ) ) {
-				return array( 'supported' => false, 'reason' => __( 'This WPForms form uses an advanced workflow that is not yet eligible for automated transaction testing.', 'site-assurance' ) );
-			}
+		if ( $this->has_advanced_workflow( $data, $settings ) ) {
+			return array( 'supported' => false, 'reason' => __( 'This WPForms form uses an advanced workflow that is not yet eligible for automated transaction testing.', 'site-assurance' ) );
 		}
 		return array(
 			'supported'          => true,
 			'reason'             => '',
 			'suppressed_actions' => $provider_actions,
 		);
+	}
+
+	/** Identify live add-on workflows from their own configuration. */
+	private function has_advanced_workflow( $data, $settings ) {
+		$enabled = static function ( $value ) {
+			return in_array( $value, array( true, 1, '1', 'true', 'on', 'yes' ), true );
+		};
+		$template = $data['meta']['template'] ?? '';
+		$workflows = array(
+			'form-abandonment' => $enabled( $settings['form_abandonment'] ?? false ),
+			'save-resume'      => $enabled( $settings['save_resume_enable'] ?? false ),
+			'lead-forms'       => $enabled( $data['lead_forms']['enable'] ?? $settings['lead_forms_enable'] ?? false ),
+			'user-registration' => in_array( $template, array( 'user_registration', 'user_login', 'user_reset' ), true )
+				|| $this->has_action_workflow_settings( $settings, array( 'registration', 'user_registration' ), $enabled ),
+			'post-submissions' => 'post_submission' === $template
+				|| $this->has_action_workflow_settings( $settings, array( 'post_submissions' ), $enabled ),
+		);
+		foreach ( array_keys( array_filter( $workflows ) ) as $slug ) {
+			if ( function_exists( 'wpforms_is_addon_initialized' ) ) {
+				if ( wpforms_is_addon_initialized( $slug ) ) {
+					return true;
+				}
+				continue;
+			}
+			// Older WPForms versions lack the runtime add-on helper.
+			$file = "wpforms-{$slug}/wpforms-{$slug}.php";
+			if ( in_array( $file, (array) get_option( 'active_plugins', array() ), true )
+				|| ( is_multisite() && isset( get_site_option( 'active_sitewide_plugins', array() )[ $file ] ) ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Account and post creation add-ons also have legacy settings without a toggle. */
+	private function has_action_workflow_settings( $settings, $prefixes, $enabled ) {
+		foreach ( $prefixes as $prefix ) {
+			$config = $settings[ $prefix ] ?? null;
+			$toggle = $settings[ $prefix . '_enable' ] ?? $settings[ $prefix . '_enabled' ] ?? ( is_array( $config ) ? ( $config['enable'] ?? $config['enabled'] ?? null ) : $config );
+			if ( null !== $toggle ) {
+				if ( $enabled( $toggle ) ) {
+					return true;
+				}
+				continue;
+			}
+			if ( ! empty( $config ) ) {
+				return true;
+			}
+			foreach ( $settings as $name => $value ) {
+				if ( 0 === strpos( (string) $name, $prefix . '_' ) && ! empty( $value ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/** Return privacy-safe descriptors for configured WPForms provider connections. */
