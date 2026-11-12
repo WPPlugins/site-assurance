@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.102
+Stable tag: 0.21.109
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -37,7 +37,7 @@ Free, Pro and Agency cloud plans have different monitoring, schedule, history an
 
 Browser visibility checks do not submit forms. Eligible controlled form transactions require an administrator to start a test or enable its schedule. They submit generated test values through the supported provider, reroute test notifications to a unique SiteAssure receiving address, and suppress supported CRM, opt-in, webhook, registration and other downstream actions for that signed request. Temporary provider entries are removed where controlled storage is supported. Results identify actions that were suppressed rather than tested. Unsupported actions can make a form ineligible. Production CAPTCHA challenges are not solved as a human.
 
-Formidable user-registration tests suppress registration and its dependent notifications and instead send a separate WordPress mail-transport probe. Elementor Atomic Forms require a supported version and Email action. Divi Email Opt-in/Signup modules are excluded. Pure opt-in forms without an independently verifiable email action remain visibility-only. Custom integrations can behave differently; complete a successful manual test before scheduling recurring tests.
+On supported Formidable user-registration forms, SiteAssure validates the registration fields, creates and removes a temporary test entry, and routes eligible configured notifications to its verification inbox. Account creation and other entry actions are suppressed. Elementor Atomic Forms require a supported version and Email action. Divi Email Opt-in/Signup modules are excluded. Pure opt-in forms without an independently verifiable email action remain visibility-only. Custom integrations can behave differently; complete a successful manual test before scheduling recurring tests.
 
 The cloud WooCommerce journey checks products, cart, checkout and gateway controls without placing orders or attempting payments. Gateways that show payment controls only after Place Order cannot be fully verified. Up to three checkout profiles can cover different products, locations, currencies or gateway combinations. An optional least-privilege Assurance Test User requires administrator approval. HTTP Basic Authentication credentials can be supplied for protected staging sites.
 
@@ -57,7 +57,7 @@ When no controlled form email has reached SiteAssure within seven days, the auth
 
 Form definitions contain provider IDs, names, public placement and last-known URLs, lifecycle and transaction-eligibility status, selectors, inactivity settings and successful real-submission timestamps. Critical-page definitions contain configured URLs, content word-count baselines and intentional-edit revision tokens, not page text. WooCommerce monitoring additionally sends eligible product/variation IDs, public URLs, variation attributes, cart/checkout URLs and expected gateway IDs and labels.
 
-Authorized form tests exchange generated values, bounded provider/action identifiers, suppression and cleanup outcomes, and test email with the service. If expressly approved, staging access or generated test-user credentials are sent over HTTPS and stored encrypted locally and by the service. Real customer credentials are not collected. Pausing stops normal reporting; disconnecting removes local pairing credentials. Local monitoring continues.
+Authorized form tests exchange generated values, bounded provider/action identifiers, notification names and outcomes, suppression and cleanup outcomes, and test email with the service. If expressly approved, staging access or generated test-user credentials are sent over HTTPS and stored encrypted locally and by the service. Real customer credentials are not collected. Pausing stops normal reporting; disconnecting removes local pairing credentials. Local monitoring continues.
 
 = Privacy and local data =
 
@@ -99,6 +99,17 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.21.109 =
+* Start new WooCommerce checkout monitors in Manual only and keep eligible checkout profiles available for on-demand tests.
+
+= 0.21.108 =
+* Require WordPress user-management permissions for Assurance Test User actions. Revoke saved checkout access when the managed account gains privileges outside its allowed customer role.
+* Test eligible Formidable user-registration forms with native field and confirmation validation, temporary entry cleanup, and email delivery checks. Suppress account creation and other entry actions during these tests.
+* Preserve native Formidable field tags in test notifications and report why individual notifications are skipped.
+* Preserve WPForms entry data needed by notifications, clean up test entries, and suppress marketing and other external integrations during authorized tests.
+* Pass saved input formats from Formidable Forms, Gravity Forms, and WPForms to browser tests.
+* Use the default-language WPGlobus site title for cloud reporting and recognize administrator-approved critical-page content baselines.
 
 = 0.21.102 =
 * Suppress frontend WPForms CAPTCHA on the signed, private test page and check active add-on settings when determining test eligibility.

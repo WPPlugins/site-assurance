@@ -9,6 +9,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once dirname( __DIR__ ) . '/class-siteassure-formidable-registration-test.php';
+
 class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstract {
 
 	/** @return string */
@@ -167,6 +169,7 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 					'challenge_source'      => array( 'fields' => $fields, 'options' => maybe_unserialize( $row['options'] ) ),
 					'transaction_supported' => ! empty( $compatibility['supported'] ),
 					'transaction_reason'    => isset( $compatibility['reason'] ) ? $compatibility['reason'] : '',
+					'registration_validation' => ! empty( $compatibility['registration_validation'] ),
 				)
 			);
 		}
@@ -186,15 +189,16 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 			$now      = SiteAssure_Utils::now_mysql();
 			$runtime['last_validation_check_at']   = $now;
 			$runtime['validation_status']          = 'unknown';
-			$registration_actions_suppressed = ! empty( $form['transaction_reason'] ) && false !== stripos( (string) $form['transaction_reason'], 'user-registration' );
-			$runtime['validation_message']         = $registration_actions_suppressed
-				? __( 'This user-registration form uses controlled submission with registration-dependent actions suppressed. SiteAssure validates the public submission, removes the temporary entry, and sends a separate verification message through WordPress mail without creating a user.', 'site-assurance' )
-				: __( 'A separate local validation-only check is not applicable to Formidable Forms. Controlled cloud tests can submit the public form, verify temporary entry creation, and confirm its notification email.', 'site-assurance' );
+			$runtime['validation_message']         = ! empty( $form['transaction_supported'] ) && empty( $form['registration_validation'] )
+				? __( 'A separate local validation-only check is not applicable to Formidable Forms. Controlled cloud tests can submit the public form, verify temporary entry creation, and confirm its notification email.', 'site-assurance' )
+				: $form['transaction_reason'];
 			$runtime['last_notification_check_at'] = $now;
 			$runtime['notification_status']        = ! empty( $form['mail_enabled'] ) ? 'unknown' : 'warning';
-			$runtime['notification_message']       = ! empty( $form['mail_enabled'] )
-				? __( 'Email actions are checked during real submissions. Controlled test submissions are available through Cloud Monitoring.', 'site-assurance' )
-				: __( 'No enabled Formidable email action was detected for this form.', 'site-assurance' );
+			$runtime['notification_message']       = empty( $form['mail_enabled'] )
+				? __( 'No enabled Formidable email action was detected for this form.', 'site-assurance' )
+				: ( ! empty( $form['transaction_supported'] )
+					? __( 'Eligible email actions can be verified through controlled tests in Cloud Monitoring.', 'site-assurance' )
+					: __( 'Email actions are checked during real submissions.', 'site-assurance' ) );
 			$runtime = $this->manager->merge_presence_result( $form['key'], $runtime, $presence, $now );
 			$this->save_runtime( $form['id'], $runtime );
 		}
@@ -222,6 +226,10 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 		if ( empty( $compatibility['supported'] ) ) {
 			return new WP_Error( 'formidable_transaction_unsupported', $compatibility['reason'] );
 		}
+		$registration_validation = ! empty( $compatibility['registration_validation'] );
+		if ( $registration_validation && ! in_array( $scenario, array( 'standard', 'validation_failure' ), true ) ) {
+			return new WP_Error( 'formidable_transaction_unsupported', __( 'Choose a standard controlled test or a field validation test for this registration form.', 'site-assurance' ) );
+		}
 		$profile_fields = array();
 		foreach ( $fields as $field ) {
 			$type = sanitize_key( $field['type'] );
@@ -241,8 +249,8 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 			}
 			$selector = '[name="' . $base_name . '"], [name="' . $base_name . '[]"]';
 			$fill_all = false;
+			$options = isset( $field['field_options'] ) && is_array( $field['field_options'] ) ? $field['field_options'] : ( isset( $field['options'] ) && is_array( $field['options'] ) ? $field['options'] : array() );
 			if ( in_array( $type, array( 'file', 'upload' ), true ) ) {
-				$options = isset( $field['field_options'] ) && is_array( $field['field_options'] ) ? $field['field_options'] : ( isset( $field['options'] ) && is_array( $field['options'] ) ? $field['options'] : array() );
 				$raw = isset( $options['ftypes'] ) ? $options['ftypes'] : ( isset( $options['allowed_extensions'] ) ? $options['allowed_extensions'] : '' );
 				$extensions = preg_split( '/[\s,|]+/', strtolower( is_array( $raw ) ? implode( ',', $raw ) : (string) $raw ) );
 				$raw_max_size = isset( $options['max_file_size'] ) && is_numeric( $options['max_file_size'] ) ? (float) $options['max_file_size'] : 0;
@@ -256,10 +264,9 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 					'max_size_bytes' => $raw_max_size > 0 ? absint( $raw_max_size <= 100 ? $raw_max_size * MB_IN_BYTES : $raw_max_size ) : null,
 				);
 			}
-			if ( 'password' === $type ) {
+			if ( 'password' === $type || ( $registration_validation && in_array( $type, array( 'email', 'phone' ), true ) ) ) {
 				// Formidable renders the confirmation control as item_meta[conf_ID]
-				// rather than as a second database field. Fill both controls so a
-				// controlled registration submission can reach the provider validator.
+				// for the same database field. Fill both visible controls.
 				$selector .= ', [name="item_meta[conf_' . $field_id . ']"]';
 				$fill_all  = true;
 			}
@@ -279,6 +286,12 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 				'required' => $required,
 				'fill_all' => $fill_all,
 			);
+			$format = isset( $options['format'] ) && is_string( $options['format'] ) ? trim( $options['format'] ) : '';
+			if ( in_array( $kind, array( 'text', 'tel' ), true ) && '' !== $format && strlen( $format ) <= 240
+				&& ! in_array( $format, array( 'none', 'international', 'custom' ), true ) ) {
+				$format_key = '^' === $format[0] ? 'validation_pattern' : 'input_mask';
+				$profile_fields[ count( $profile_fields ) - 1 ][ $format_key ] = $format;
+			}
 			if ( isset( $profile_upload ) ) {
 				$profile_fields[ count( $profile_fields ) - 1 ]['upload'] = $profile_upload;
 				unset( $profile_upload );
@@ -296,9 +309,8 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 			'form_selector'          => '#frm_form_' . $form_id . '_container form, form#form_' . $form_key . ', form.frm-show-form:has(input[name="form_id"][value="' . $form_id . '"])',
 			'submit_selector'        => '#frm_form_' . $form_id . '_container .frm_button_submit, form#form_' . $form_key . ' .frm_button_submit, form.frm-show-form:has(input[name="form_id"][value="' . $form_id . '"]) [type="submit"]',
 			'ajax_enabled'           => true,
-			// Formidable creates a temporary entry even when the user-registration
-			// action is suppressed. The cloud test verifies and removes that entry.
-			'entry_storage_expected' => true,
+			'entry_storage_expected' => ! $registration_validation,
+			'registration_validation_url' => $registration_validation ? rest_url( 'site-assurance/v1/formidable-registration-validation' ) : null,
 			'confirmation_type'      => 'unknown',
 			'confirmation_url'       => null,
 			'fields'                 => $profile_fields,
@@ -321,16 +333,7 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 				'suppressed_actions'              => isset( $compatibility['suppressed_actions'] ) ? $compatibility['suppressed_actions'] : array(),
 				'unsafe_actions_detected'         => false,
 				'unsafe_action_types'             => array(),
-				'validation_only'                  => ! empty( $compatibility['validation_only'] ),
-				// Kept separate from the legacy validation_only field so the cloud
-				// runner can describe this as a real public submission with safe
-				// downstream actions suppressed.
-				'registration_actions_suppressed' => ! empty( $compatibility['registration_actions_suppressed'] ),
-				// The configured registration-dependent actions stay suppressed. A
-				// separate privacy-safe message verifies WordPress/SMTP delivery.
-				'verification_mail_probe'          => ! empty( $compatibility['registration_actions_suppressed'] ),
-				'validation_only_reason'           => isset( $compatibility['validation_only_reason'] ) ? $compatibility['validation_only_reason'] : '',
-				'user_registration_action_detected' => ! empty( $compatibility['user_registration_action_detected'] ),
+				'user_registration_action_detected' => $registration_validation,
 			),
 			'antispam'               => $this->manager->get_transaction_antispam_profile( 'formidable_forms', $form_id, $form ),
 		);
@@ -392,7 +395,7 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 	}
 
 	/** Return whether the form itself is identifiable as a user-registration form. */
-	private function is_user_registration_form( $form, $fields = array(), $actions = array() ) {
+	private function is_user_registration_form( $form, $actions ) {
 		$signals = array();
 		foreach ( array( 'form_key', 'name', 'options' ) as $key ) {
 			if ( isset( $form[ $key ] ) ) {
@@ -410,6 +413,13 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 		}
 		$haystack = strtolower( implode( ' ', array_map( 'strval', $signals ) ) );
 		return (bool) preg_match( '/(?:create[_\s-]*user|create[_\s-]*account|user[_\s-]*(?:register|registration)|(?:register|registration)[_\s-]*user|account[_\s-]*(?:registration|create))/i', $haystack );
+	}
+
+	/** Check the current form before allowing a prepared test to reach Formidable. */
+	public function allows_cloud_submission( $form_id ) {
+		$form    = $this->form_row( $form_id );
+		$actions = $form ? $this->get_form_actions( $form_id ) : array();
+		return $actions && ! $this->is_user_registration_form( $form, $actions );
 	}
 
 	/** @param int $form_id Form ID. @return array */
@@ -522,30 +532,24 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 		if ( ! $placements ) {
 			return array( 'supported' => false, 'reason' => __( 'A public Formidable form placement is required for browser transaction testing.', 'site-assurance' ) );
 		}
-		$enabled_email           = false;
-		$user_registration_action = $this->is_user_registration_form( (array) $form, $fields, $actions );
-		$suppressed_actions       = array();
+		if ( $this->is_user_registration_form( $form, $actions ) ) {
+			$supported = $this->supports_registration_validation( $fields );
+			return array(
+				'supported'               => $supported,
+				'registration_validation' => $supported,
+				'reason'                  => $supported
+					? __( 'Controlled tests can validate registration fields, save and remove a temporary entry, and check eligible Formidable notifications. Account creation is skipped.', 'site-assurance' )
+					: __( 'This registration form can be monitored for visibility and real activity. Its field types or multi-page workflow are unsupported for controlled tests.', 'site-assurance' ),
+			);
+		}
+		$enabled_email      = false;
+		$suppressed_actions = array();
 		foreach ( $actions as $action ) {
 			if ( empty( $action['enabled'] ) ) {
 				continue;
 			}
 			$action_type = sanitize_key( isset( $action['type'] ) ? $action['type'] : '' );
-			$is_registration = $this->is_user_registration_action( $action );
-			// A form identified as a user-registration form has all of its
-			// downstream actions suppressed during the signed cloud request. Some
-			// Formidable versions do not expose an action type for every action, so
-			// do not make that metadata gap disable the safe registration workflow.
-			if ( ! $action_type && ! $is_registration && ! $user_registration_action ) {
-				return array( 'supported' => false, 'reason' => __( 'Controlled testing is unavailable because this form uses a Formidable automation action that cannot be safely suppressed during a test.', 'site-assurance' ) );
-			}
-			if ( $user_registration_action ) {
-				// The public form is submitted so provider validation and entry
-				// creation are exercised. Registration, notifications, and every
-				// other downstream action are suppressed by the signed request.
-				$suppressed_actions[] = $this->describe_action( $action );
-				continue;
-			}
-			if ( $this->action_uses_automation( $action ) ) {
+			if ( ! $action_type || $this->action_uses_automation( $action ) ) {
 				return array( 'supported' => false, 'reason' => __( 'Controlled testing is unavailable because this form uses a Formidable automation action that cannot be safely suppressed during a test.', 'site-assurance' ) );
 			}
 			if ( $this->is_email_action( $action ) ) {
@@ -555,7 +559,7 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 			$suppressed_actions[] = $this->describe_action( $action );
 		}
 		$suppressed_actions = $this->unique_action_descriptors( $suppressed_actions );
-		if ( ! $enabled_email && ! $user_registration_action ) {
+		if ( ! $enabled_email ) {
 			if ( $suppressed_actions ) {
 				return array(
 					'supported'          => false,
@@ -580,37 +584,117 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 				$page_break_count++;
 				continue;
 			}
-			// Formidable registration forms can include an internal user_id field.
-			// The signed test suppresses the registration action and removes the
-			// temporary entry, so this bookkeeping field is safe in that mode.
-			if ( $user_registration_action && 'user_id' === $type ) {
-				continue;
-			}
 			if ( in_array( $type, $unsupported, true ) ) {
 				return array( 'supported' => false, 'reason' => sprintf( /* translators: %s: unsupported field type. */ __( 'Automated transaction testing is disabled because this Formidable form contains the %s field or workflow.', 'site-assurance' ), $type ?: __( 'unsupported', 'site-assurance' ) ) );
 			}
 		}
-		$multi_page            = $page_break_count > 0;
-		$validation_only_reason = $user_registration_action
-			? __( 'This Formidable form includes a user-registration action. SiteAssure submits the public form while suppressing registration and configured downstream actions, removes the temporary entry, and sends a separate privacy-safe verification message through WordPress mail. No WordPress user is created.', 'site-assurance' )
-			: '';
+		$multi_page = $page_break_count > 0;
 		return array(
 			'supported'               => true,
 			'multi_page'              => $multi_page,
 			'page_count'              => $page_break_count + 1,
 			'suppressed_action_types' => wp_list_pluck( $suppressed_actions, 'id' ),
 			'suppressed_actions'       => $suppressed_actions,
-			// Legacy name retained for profiles produced by older plugin versions.
-			// It now means that registration-mode downstream actions are suppressed,
-			// not that the browser stops before the public form submission.
-			'validation_only'         => $user_registration_action,
-			'registration_actions_suppressed' => $user_registration_action,
-			'validation_only_reason'  => $validation_only_reason,
-			'user_registration_action_detected' => $user_registration_action,
 			'reason'                  => $multi_page
-				? ( $validation_only_reason ? $validation_only_reason : __( 'This native multi-step Formidable form is eligible for controlled browser transactions.', 'site-assurance' ) )
-				: ( $validation_only_reason ? $validation_only_reason : __( 'This standard single-page Formidable form is eligible for controlled cloud transactions.', 'site-assurance' ) ),
+				? __( 'This native multi-step Formidable form is eligible for controlled browser transactions.', 'site-assurance' )
+				: __( 'This standard single-page Formidable form is eligible for controlled cloud transactions.', 'site-assurance' ),
 		);
+	}
+
+	/** Restrict the validation endpoint to single-page forms with supported fields. */
+	private function supports_registration_validation( $fields ) {
+		if ( ! $fields || ! is_callable( array( 'FrmEntryValidate', 'validate' ) ) ) {
+			return false;
+		}
+		$unsupported = array( 'break', 'file', 'upload', 'image', 'signature', 'credit_card', 'payment', 'repeat', 'repeater', 'form', 'post', 'captcha', 'address', 'embed', 'lookup', 'data' );
+		foreach ( $fields as $field ) {
+			if ( in_array( sanitize_key( $field['type'] ?? '' ), $unsupported, true ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** Prepare and validate the assigned form's fields before any test entry write. */
+	public function prepare_registration_test( $form_id, $encoded_fields ) {
+		$form   = $this->form_row( $form_id );
+		$fields = $form ? $this->get_form_fields( $form_id ) : array();
+		$actions = $form ? $this->get_form_actions( $form_id ) : array();
+		if ( ! $this->supports_registration_validation( $fields )
+			|| 'published' !== strtolower( $form['status'] ?? '' )
+			|| ! $this->is_user_registration_form( $form, $actions ) ) {
+			return new WP_Error( 'formidable_registration_validation_unsupported', __( 'The current form configuration could not be validated without submitting it.', 'site-assurance' ) );
+		}
+		parse_str( $encoded_fields, $parsed );
+		if ( array_keys( $parsed ) !== array( 'item_meta' ) || ! is_array( $parsed['item_meta'] ) ) {
+			return new WP_Error( 'formidable_registration_validation_input', __( 'The browser did not supply Formidable field values for validation.', 'site-assurance' ) );
+		}
+		$field_ids = wp_list_pluck( $fields, 'id' );
+		$item_meta = array_intersect_key( $parsed['item_meta'], array_fill_keys( $field_ids, true ) );
+		if ( ! $item_meta ) {
+			return new WP_Error( 'formidable_registration_validation_input', __( 'The browser did not supply values for the assigned registration form.', 'site-assurance' ) );
+		}
+		// The confirmation input belongs to the field with the same numeric ID.
+		foreach ( $field_ids as $field_id ) {
+			$confirmation = 'conf_' . $field_id;
+			if ( is_string( $parsed['item_meta'][ $confirmation ] ?? null ) ) {
+				$item_meta[ $confirmation ] = $parsed['item_meta'][ $confirmation ];
+			}
+		}
+		$values = array(
+			'form_id'    => $form_id,
+			'form_key'   => $form['form_key'],
+			'frm_action' => 'create',
+			'item_meta'  => $item_meta,
+		);
+
+		$blocked = false;
+		$block_write = static function() use ( &$blocked ) {
+			$blocked = true;
+			throw new RuntimeException( 'Formidable validation attempted a write or external action.' );
+		};
+		$guard_query = static function( $query ) use ( $block_write ) {
+			if ( ! preg_match( '/^\s*(SELECT|SHOW|DESCRIBE|EXPLAIN)\b/i', $query ) ) {
+				$block_write();
+			}
+			return $query;
+		};
+		$write_hooks = array( 'pre_wp_mail', 'pre_http_request', 'pre_schedule_event', 'pre_user_login', 'frm_pre_create_entry', 'frm_pre_update_entry', 'frm_skip_form_action' );
+		$original_post = $_POST;
+		try {
+			add_filter( 'query', $guard_query, PHP_INT_MAX );
+			foreach ( $write_hooks as $hook ) {
+				add_filter( $hook, $block_write, PHP_INT_MIN );
+			}
+			// Formidable extensions may read posted fields directly. These scoped
+			// values are exposed only during the call to the native validator.
+			$_POST = wp_slash( $values );
+			$errors = FrmEntryValidate::validate( $_POST, array( 'file', 'captcha' ) );
+			if ( ! $blocked && is_array( $errors ) ) {
+				$sensitive_fields = array();
+				foreach ( $fields as $field ) {
+					if ( in_array( sanitize_key( $field['type'] ?? '' ), array( 'password', 'user_id' ), true ) ) {
+						$sensitive_fields[] = absint( $field['id'] );
+					}
+				}
+				$automation_actions = array_filter( $actions, array( $this, 'action_uses_automation' ) );
+				return array(
+					'errors'             => $errors,
+					'values'             => $values,
+					'sensitive_fields'   => $sensitive_fields,
+					'automation_actions' => array_map( 'absint', wp_list_pluck( $automation_actions, 'id' ) ),
+				);
+			}
+		} catch ( Throwable $error ) {
+			// Return a fixed diagnostic rather than exposing input data or a query.
+		} finally {
+			$_POST = $original_post;
+			remove_filter( 'query', $guard_query, PHP_INT_MAX );
+			foreach ( $write_hooks as $hook ) {
+				remove_filter( $hook, $block_write, PHP_INT_MIN );
+			}
+		}
+		return new WP_Error( 'formidable_registration_validation_unavailable', __( 'Formidable could not finish the read-only registration field check.', 'site-assurance' ) );
 	}
 
 	/** Normalize one Formidable action into a privacy-safe runtime descriptor. */

@@ -56,8 +56,15 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 	/** Re-register only SiteAssure callbacks after cloud-test hook suppression. */
 	public function register_cloud_test_hooks() {
 		add_action( 'wpforms_process', array( $this, 'begin_real_submission' ), 1, 3 );
+		add_action( 'wpforms_process_entry_saved', array( $this, 'record_cloud_entry_saved' ), PHP_INT_MAX, 4 );
 		add_action( 'wpforms_process_complete', array( $this, 'record_successful_submission' ), PHP_INT_MAX, 4 );
+		add_action( 'wpforms_ajax_submit_completed', array( $this->manager, 'record_wpforms_cloud_ajax_completion' ), PHP_INT_MAX, 2 );
 		add_filter( 'wpforms_entry_email_atts', array( $this, 'begin_notification_mail' ), PHP_INT_MAX, 5 );
+	}
+
+	/** Capture the entry from WPForms itself, before its notification templates use it. */
+	public function record_cloud_entry_saved( $fields, $entry, $form_data, $entry_id ) {
+		$this->manager->record_wpforms_cloud_entry_saved( absint( $form_data['id'] ?? 0 ), $entry_id, $form_data, $fields );
 	}
 
 	/**
@@ -304,7 +311,12 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 			}
 			$kind  = $this->transaction_field_kind( $type );
 			$value = $this->transaction_sample_value( $type, $inbox_address, $field );
-			$fields[] = $this->transaction_field( $base, $kind, $value, $required );
+			$prepared = $this->transaction_field( $base, $kind, $value, $required );
+			$mask = isset( $field['input_mask'] ) && is_string( $field['input_mask'] ) ? trim( $field['input_mask'] ) : '';
+			if ( '' !== $mask && strlen( $mask ) <= 240 ) {
+				$prepared['input_mask'] = $mask;
+			}
+			$fields[] = $prepared;
 		}
 
 		if ( ! $fields ) {
@@ -463,7 +475,7 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 	}
 
 	/** Return privacy-safe descriptors for configured WPForms provider connections. */
-	private function configured_provider_actions( $data ) {
+	public function configured_provider_actions( $data ) {
 		$providers = isset( $data['providers'] ) && is_array( $data['providers'] ) ? $data['providers'] : array();
 		$registered = function_exists( 'wpforms_get_providers_available' ) ? (array) wpforms_get_providers_available() : array();
 		$actions = array();

@@ -75,6 +75,16 @@ class SiteAssure_REST {
 
 		register_rest_route(
 			'site-assurance/v1',
+			'/formidable-registration-validation',
+			array(
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => array( $this->cloud, 'validate_formidable_registration_test' ),
+				'permission_callback' => '__return_true',
+			)
+		);
+
+		register_rest_route(
+			'site-assurance/v1',
 			'/checkout-context',
 			array(
 				'methods'             => WP_REST_Server::READABLE,

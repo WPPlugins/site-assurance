@@ -24,6 +24,8 @@ class SiteAssure_Cloud {
 	const OPTION_FORM_TEST_RESULTS = 'siteassure_cloud_form_test_results';
 	const OPTION_SITE_ACCESS = 'siteassure_site_access_credentials';
 	const OPTION_WOOCOMMERCE_TEST_USER = 'siteassure_woocommerce_test_user';
+	const META_WOOCOMMERCE_TEST_USER = '_siteassure_managed_test_customer';
+	const CHECKOUT_TEST_USER_CAPABILITIES = array( 'read', 'level_0', 'exist', 'customer', 'subscriber' );
 
 	/** @var SiteAssure_Logger */
 	private $logger;
@@ -60,6 +62,15 @@ class SiteAssure_Cloud {
 
 	/** Register hooks. */
 	public function register() {
+		global $wpdb;
+		add_filter( 'authenticate', array( $this, 'check_woocommerce_test_user_login' ), PHP_INT_MAX );
+		add_filter( 'determine_current_user', array( $this, 'check_woocommerce_test_user_session' ), PHP_INT_MAX );
+		add_filter( 'user_has_cap', array( $this, 'limit_woocommerce_test_user_capabilities' ), PHP_INT_MAX, 4 );
+		foreach ( array( 'added_user_meta', 'updated_user_meta', 'deleted_user_meta' ) as $hook ) {
+			add_action( $hook, array( $this, 'check_woocommerce_test_user_capability_change' ), 10, 3 );
+		}
+		add_action( 'granted_super_admin', array( $this, 'reconcile_woocommerce_test_user' ) );
+		add_action( 'update_option_' . $wpdb->get_blog_prefix() . 'user_roles', array( $this, 'check_woocommerce_test_user_role_change' ), 10, 2 );
 		// WPForms and Gravity Forms browser tests must be authorized before frontend rendering and
 		// before either AJAX or standard form processing begins. CF7 continues to
 		// authorize late on rest_api_init so all downstream CF7 hooks can be removed.
@@ -68,6 +79,7 @@ class SiteAssure_Cloud {
 		add_filter( 'rest_request_before_callbacks', array( $this, 'authorize_cf7mls_test_step' ), PHP_INT_MAX, 3 );
 		add_action( 'shutdown', array( $this, 'report_authorized_form_test_result' ), PHP_INT_MAX );
 		add_action( SiteAssure_WPForms_Test_Uploads::CLEANUP_HOOK, array( 'SiteAssure_WPForms_Test_Uploads', 'cleanup' ) );
+		add_action( SiteAssure_Formidable_Registration_Test::CLEANUP_HOOK, array( 'SiteAssure_Formidable_Registration_Test', 'cleanup_pending' ) );
 		add_filter( 'cron_schedules', array( $this, 'cron_schedules' ) );
 		add_action( 'init', array( $this, 'ensure_schedule' ), 30 );
 		add_action( 'siteassure_cloud_heartbeat', array( $this, 'send_heartbeat' ) );
@@ -372,16 +384,165 @@ class SiteAssure_Cloud {
 		return $test_result;
 	}
 
+	/** Use WordPress's permission for the exact operation on this site. */
+	public function can_manage_woocommerce_test_user( $operation, $user_id = 0 ) {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return false;
+		}
+		if ( 'create' === $operation ) {
+			return current_user_can( 'create_users' );
+		}
+		if ( 'refresh' === $operation ) {
+			return $user_id && current_user_can( 'edit_user', $user_id );
+		}
+		return 'remove' === $operation && ( ! $user_id || current_user_can( is_multisite() ? 'remove_user' : 'delete_user', $user_id ) );
+	}
+
+	private function managed_woocommerce_test_user( $credentials ) {
+		$user_id = absint( $credentials['user_id'] ?? 0 );
+		$user    = $user_id ? get_user_by( 'id', $user_id ) : false;
+		return $user && $user->user_login === ( $credentials['username'] ?? '' )
+			&& get_user_meta( $user_id, self::META_WOOCOMMERCE_TEST_USER, true ) ? $user : false;
+	}
+
+	private function has_only_checkout_capabilities( $capabilities, $role ) {
+		return ! empty( $capabilities['read'] )
+			&& ! array_diff( array_keys( array_filter( $capabilities ) ), array( 'read', 'level_0', 'exist', $role ) );
+	}
+
+	private function is_woocommerce_test_user_eligible( $user ) {
+		$roles = array_values( (array) $user->roles );
+		if ( 1 !== count( $roles ) || ! in_array( $roles[0], array( 'customer', 'subscriber' ), true )
+			|| ! $this->has_only_checkout_capabilities( $user->allcaps, $roles[0] ) ) {
+			return false;
+		}
+		if ( is_multisite() ) {
+			$sites = get_blogs_of_user( $user->ID, true );
+			return ! is_super_admin( $user->ID ) && 1 === count( $sites ) && isset( $sites[ get_current_blog_id() ] );
+		}
+		return true;
+	}
+
+	/** Block the account while its saved checkout access is unsafe or revoked. */
+	private function is_woocommerce_test_user_login_blocked( $user ) {
+		if ( ! $user || ! get_user_meta( $user->ID, self::META_WOOCOMMERCE_TEST_USER, true ) ) {
+			return false;
+		}
+		$credentials = $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER );
+		return (int) $user->ID !== absint( $credentials['user_id'] ?? 0 ) || $user->user_login !== ( $credentials['username'] ?? '' )
+			|| empty( $credentials['password'] ) || ! empty( $credentials['revoked'] ) || ! $this->is_woocommerce_test_user_eligible( $user );
+	}
+
+	public function check_woocommerce_test_user_login( $user ) {
+		return $user instanceof WP_User && $this->is_woocommerce_test_user_login_blocked( $user )
+			? new WP_Error( 'woocommerce_test_customer_login_blocked', __( 'Assurance Test User sign-in is disabled. Review the account in SiteAssure.', 'site-assurance' ) )
+			: $user;
+	}
+
+	public function check_woocommerce_test_user_session( $user_id ) {
+		return $user_id && $this->is_woocommerce_test_user_login_blocked( get_user_by( 'id', $user_id ) ) ? 0 : $user_id;
+	}
+
+	/** Keep capability filters from granting additional access to the managed customer. */
+	public function limit_woocommerce_test_user_capabilities( $capabilities, $required, $args, $user ) {
+		return get_user_meta( $user->ID, self::META_WOOCOMMERCE_TEST_USER, true )
+			? array_intersect_key( $capabilities, array_fill_keys( self::CHECKOUT_TEST_USER_CAPABILITIES, true ) )
+			: $capabilities;
+	}
+
+	/** Recheck the managed account when WordPress changes its per-site roles or capabilities. */
+	public function check_woocommerce_test_user_capability_change( $meta_id, $user_id, $key ) {
+		global $wpdb;
+		if ( preg_match( '/^' . preg_quote( $wpdb->base_prefix, '/' ) . '(?:[0-9]+_)?capabilities$/D', $key )
+			&& get_user_meta( $user_id, self::META_WOOCOMMERCE_TEST_USER, true ) ) {
+			$this->reconcile_woocommerce_test_user( $user_id );
+		}
+	}
+
+	/** Check the new role definition even if WordPress has cached the old role. */
+	public function check_woocommerce_test_user_role_change( $old_roles, $new_roles ) {
+		$this->reconcile_woocommerce_test_user( 0, (array) $new_roles );
+	}
+
+	/** Revoke credentials after a privilege change and retry an interrupted cloud removal. */
+	public function reconcile_woocommerce_test_user( $changed_user_id = 0, $role_definitions = null ) {
+		$credentials = $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER );
+		$user_id     = absint( $credentials['user_id'] ?? 0 );
+		if ( ! $user_id || ( $changed_user_id && $user_id !== (int) $changed_user_id ) ) {
+			return;
+		}
+		$user = $this->managed_woocommerce_test_user( $credentials );
+		$role = $user ? reset( $user->roles ) : '';
+		$role_allowed = null === $role_definitions || $this->has_only_checkout_capabilities( (array) ( $role_definitions[ $role ]['capabilities'] ?? array() ), $role );
+		if ( ! $user || empty( $credentials['password'] ) || ! empty( $credentials['revoked'] ) || ! $role_allowed || ! $this->is_woocommerce_test_user_eligible( $user ) ) {
+			$this->revoke_woocommerce_test_user_credentials( $credentials, $user );
+		}
+	}
+
+	private function revoke_remote_woocommerce_test_user_credentials() {
+		if ( ! $this->is_connected() ) {
+			return true;
+		}
+		$result = $this->signed_request( 'DELETE', 'woocommerce-test-credentials', null );
+		return is_wp_error( $result ) && ! in_array( strtolower( (string) $result->get_error_code() ), array( 'http_404', 'cloud_http_404', 'remote_not_found', 'cloud_disconnected' ), true ) ? $result : true;
+	}
+
+	private function revoke_woocommerce_test_user_credentials( $credentials, $user, $retry_remote = false ) {
+		if ( empty( $credentials['revoked'] ) || ( $retry_remote && empty( $credentials['revocation_pending'] ) ) ) {
+			if ( $user && empty( $credentials['revoked'] ) ) {
+				// Retire only the password that SiteAssure previously issued and saved.
+				if ( ! empty( $credentials['password'] ) && wp_check_password( $credentials['password'], $user->user_pass, $user->ID ) ) {
+					wp_set_password( wp_generate_password( 32, true, false ), $user->ID );
+				}
+				WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
+			}
+			unset( $credentials['password'] );
+			$credentials['revoked']            = true;
+			$credentials['revocation_pending'] = true;
+			$saved = $this->save_woocommerce_test_user_credentials( $credentials );
+			if ( is_wp_error( $saved ) ) {
+				$this->revoke_remote_woocommerce_test_user_credentials();
+				return $saved;
+			}
+		}
+		if ( empty( $credentials['revocation_pending'] ) ) {
+			return true;
+		}
+		$result = $this->revoke_remote_woocommerce_test_user_credentials();
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		if ( $credentials === $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER ) ) {
+			unset( $credentials['revocation_pending'] );
+			return $this->save_woocommerce_test_user_credentials( $credentials );
+		}
+		return true;
+	}
+
+	private function save_woocommerce_test_user_credentials( $credentials ) {
+		$result = $this->save_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER, $credentials );
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		return $credentials === $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER )
+			? true
+			: new WP_Error( 'woocommerce_test_customer_save_failed', __( 'WordPress could not save the Assurance Test User configuration.', 'site-assurance' ) );
+	}
+
+	private function woocommerce_test_user_ineligible_error() {
+		return new WP_Error( 'woocommerce_test_customer_ineligible', __( 'This Assurance Test User can no longer be used for checkout. Remove its saved configuration on the WooCommerce screen, then create a new test customer.', 'site-assurance' ) );
+	}
+
 	/** Return non-sensitive details for the managed WooCommerce test customer. */
 	public function get_woocommerce_test_user_status() {
 		$credentials = $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER );
-		$user_id     = absint( isset( $credentials['user_id'] ) ? $credentials['user_id'] : 0 );
-		$user        = $user_id ? get_user_by( 'id', $user_id ) : false;
-		$managed     = $user && get_user_meta( $user_id, '_siteassure_managed_test_customer', true );
+		$user        = $this->managed_woocommerce_test_user( $credentials );
+		$eligible    = $user && $this->is_woocommerce_test_user_eligible( $user );
 		return array(
-			'configured' => (bool) ( $managed && ! empty( $credentials['username'] ) && ! empty( $credentials['password'] ) ),
-			'user_id'    => $managed ? $user_id : 0,
-			'username'   => $managed ? sanitize_user( $user->user_login, true ) : '',
+			'configured' => $eligible && ! empty( $credentials['password'] ) && empty( $credentials['revoked'] ),
+			'has_record' => ! empty( $credentials['user_id'] ),
+			'user_id'    => $user ? (int) $user->ID : 0,
+			'username'   => $user ? sanitize_user( $user->user_login, true ) : '',
 			'updated_at' => isset( $credentials['updated_at'] ) ? sanitize_text_field( $credentials['updated_at'] ) : '',
 		);
 	}
@@ -394,9 +555,11 @@ class SiteAssure_Cloud {
 	 * dispatched because wp_insert_user() is used directly.
 	 */
 	public function ensure_woocommerce_test_user() {
-		$current = $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER );
-		$status  = $this->get_woocommerce_test_user_status();
-		if ( ! empty( $status['configured'] ) && ! empty( $current['password'] ) ) {
+		if ( ! $this->can_manage_woocommerce_test_user( 'create' ) ) {
+			return new WP_Error( 'woocommerce_test_customer_create_forbidden', __( 'Your WordPress role cannot create the Assurance Test User.', 'site-assurance' ) );
+		}
+		$status = $this->get_woocommerce_test_user_status();
+		if ( ! empty( $status['configured'] ) ) {
 			if ( $this->is_connected() ) {
 				$sync_result = $this->sync_woocommerce_test_user();
 				if ( is_wp_error( $sync_result ) ) {
@@ -404,6 +567,14 @@ class SiteAssure_Cloud {
 				}
 			}
 			return $status;
+		}
+		if ( $status['has_record'] ) {
+			$this->reconcile_woocommerce_test_user();
+			return $this->woocommerce_test_user_ineligible_error();
+		}
+		$role = get_role( 'customer' ) ?: get_role( 'subscriber' );
+		if ( ! $role || ! $this->has_only_checkout_capabilities( $role->capabilities, $role->name ) ) {
+			return new WP_Error( 'woocommerce_test_customer_role_unsafe', __( 'The site’s checkout customer role has unexpected permissions. Review its capabilities before creating a test user.', 'site-assurance' ) );
 		}
 
 		$suffix   = strtolower( substr( hash( 'sha256', home_url( '/' ) . wp_generate_uuid4() ), 0, 10 ) );
@@ -420,7 +591,6 @@ class SiteAssure_Cloud {
 			$domain      = false !== strpos( $admin_email, '@' ) ? substr( strrchr( $admin_email, '@' ), 1 ) : 'example.com';
 			$email       = 'siteassure-test+' . $suffix . '@' . $domain;
 		}
-		$role = get_role( 'customer' ) ? 'customer' : 'subscriber';
 		$user_id = wp_insert_user(
 			array(
 				'user_login'   => $username,
@@ -429,22 +599,19 @@ class SiteAssure_Cloud {
 				'display_name' => __( 'Assurance Test User', 'site-assurance' ),
 				'first_name'   => __( 'Assurance', 'site-assurance' ),
 				'last_name'    => __( 'Test User', 'site-assurance' ),
-				'role'         => $role,
+				'role'         => $role->name,
 			)
 		);
 		if ( is_wp_error( $user_id ) ) {
 			return $user_id;
 		}
-		update_user_meta( $user_id, '_siteassure_managed_test_customer', 1 );
+		update_user_meta( $user_id, self::META_WOOCOMMERCE_TEST_USER, 1 );
 		$this->approve_woocommerce_test_user_for_ultimate_member( $user_id );
-		$login_url = $this->woocommerce_test_user_login_url();
-		$saved = $this->save_encrypted_option(
-			self::OPTION_WOOCOMMERCE_TEST_USER,
+		$saved = $this->save_woocommerce_test_user_credentials(
 			array(
 				'user_id'    => absint( $user_id ),
 				'username'   => $username,
 				'password'   => $password,
-				'login_url'  => esc_url_raw( $login_url ),
 				'updated_at' => $this->iso_now(),
 			)
 		);
@@ -452,8 +619,15 @@ class SiteAssure_Cloud {
 			if ( ! function_exists( 'wp_delete_user' ) ) {
 				require_once ABSPATH . 'wp-admin/includes/user.php';
 			}
-			wp_delete_user( $user_id );
+			$user = get_user_by( 'id', $user_id );
+			if ( $user && $this->is_woocommerce_test_user_eligible( $user ) ) {
+				wp_delete_user( $user_id );
+			}
 			return $saved;
+		}
+		if ( ! $this->get_woocommerce_test_user_status()['configured'] ) {
+			$this->reconcile_woocommerce_test_user();
+			return $this->woocommerce_test_user_ineligible_error();
 		}
 		$this->logger->log_event(
 			'woocommerce_test_customer_created',
@@ -480,26 +654,35 @@ class SiteAssure_Cloud {
 	 */
 	public function refresh_woocommerce_test_user() {
 		$credentials = $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER );
-		$user_id     = absint( isset( $credentials['user_id'] ) ? $credentials['user_id'] : 0 );
-		$user         = $user_id ? get_user_by( 'id', $user_id ) : false;
-		$managed      = $user && get_user_meta( $user_id, '_siteassure_managed_test_customer', true );
-		if ( ! $managed ) {
+		$user        = $this->managed_woocommerce_test_user( $credentials );
+		if ( ! $user ) {
 			return new WP_Error( 'woocommerce_test_customer_missing', __( 'The managed Assurance Test User could not be found. Remove the saved test-user configuration and create it again.', 'site-assurance' ) );
+		}
+		$user_id = (int) $user->ID;
+		if ( ! $this->can_manage_woocommerce_test_user( 'refresh', $user_id ) ) {
+			return new WP_Error( 'woocommerce_test_customer_edit_forbidden', __( 'Your WordPress role cannot change the Assurance Test User’s password.', 'site-assurance' ) );
+		}
+		if ( ! empty( $credentials['revoked'] ) || ! $this->is_woocommerce_test_user_eligible( $user ) ) {
+			$this->revoke_woocommerce_test_user_credentials( $credentials, $user );
+			return $this->woocommerce_test_user_ineligible_error();
 		}
 
 		$password = wp_generate_password( 32, true, false );
 		wp_set_password( $password, $user_id );
-		$this->approve_woocommerce_test_user_for_ultimate_member( $user_id );
 		$credentials = array(
 			'user_id'    => $user_id,
 			'username'   => sanitize_user( $user->user_login, true ),
 			'password'   => $password,
-			'login_url'  => $this->woocommerce_test_user_login_url(),
 			'updated_at' => $this->iso_now(),
 		);
-		$saved = $this->save_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER, $credentials );
+		$saved = $this->save_woocommerce_test_user_credentials( $credentials );
 		if ( is_wp_error( $saved ) ) {
 			return $saved;
+		}
+		$this->approve_woocommerce_test_user_for_ultimate_member( $user_id );
+		if ( ! $this->get_woocommerce_test_user_status()['configured'] ) {
+			$this->reconcile_woocommerce_test_user();
+			return $this->woocommerce_test_user_ineligible_error();
 		}
 
 		if ( $this->is_connected() ) {
@@ -512,25 +695,43 @@ class SiteAssure_Cloud {
 	/** Remove the managed WooCommerce test customer locally and from the cloud. */
 	public function remove_woocommerce_test_user() {
 		$credentials = $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER );
-		if ( $this->is_connected() ) {
-			$result = $this->signed_request( 'DELETE', 'woocommerce-test-credentials', null );
-			if ( is_wp_error( $result ) && ! in_array( $result->get_error_code(), array( 'HTTP_404', 'REMOTE_NOT_FOUND' ), true ) ) {
-				return $result;
-			}
+		$user        = $this->managed_woocommerce_test_user( $credentials );
+		if ( ! $this->can_manage_woocommerce_test_user( 'remove', $user ? (int) $user->ID : 0 ) ) {
+			return new WP_Error( 'woocommerce_test_customer_remove_forbidden', __( 'Your WordPress role cannot remove the Assurance Test User.', 'site-assurance' ) );
 		}
-		$user_id = absint( isset( $credentials['user_id'] ) ? $credentials['user_id'] : 0 );
-		if ( $user_id && get_user_meta( $user_id, '_siteassure_managed_test_customer', true ) ) {
-			if ( ! function_exists( 'wp_delete_user' ) ) {
-				require_once ABSPATH . 'wp-admin/includes/user.php';
+		$result = $credentials ? $this->revoke_woocommerce_test_user_credentials( $credentials, $user ) : $this->revoke_remote_woocommerce_test_user_credentials();
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		$latest = $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER );
+		if ( ( $latest['user_id'] ?? 0 ) !== ( $credentials['user_id'] ?? 0 )
+			|| ( $latest['username'] ?? '' ) !== ( $credentials['username'] ?? '' )
+			|| ( $credentials && empty( $latest['revoked'] ) ) ) {
+			return new WP_Error( 'woocommerce_test_customer_changed', __( 'The Assurance Test User configuration changed during removal. Try again.', 'site-assurance' ) );
+		}
+		$user = $this->managed_woocommerce_test_user( $credentials );
+		if ( $user ) {
+			if ( $this->is_woocommerce_test_user_eligible( $user ) ) {
+				if ( is_multisite() ) {
+					$removed = remove_user_from_blog( $user->ID, get_current_blog_id() );
+				} else {
+					if ( ! function_exists( 'wp_delete_user' ) ) {
+						require_once ABSPATH . 'wp-admin/includes/user.php';
+					}
+					$removed = wp_delete_user( $user->ID );
+				}
+				if ( true !== $removed ) {
+					return new WP_Error( 'woocommerce_test_customer_removal_failed', __( 'WordPress could not remove the test customer. Its checkout credentials have been revoked.', 'site-assurance' ) );
+				}
 			}
-			wp_delete_user( $user_id );
+			delete_user_meta( $user->ID, self::META_WOOCOMMERCE_TEST_USER );
 		}
 		delete_option( self::OPTION_WOOCOMMERCE_TEST_USER );
 		$this->logger->log_event(
 			'woocommerce_test_customer_removed',
 			'info',
 			__( 'Assurance Test User removed', 'site-assurance' ),
-			__( 'The managed WooCommerce test customer and its encrypted cloud credential were removed.', 'site-assurance' ),
+			__( 'The managed WooCommerce checkout configuration and cloud credential were removed.', 'site-assurance' ),
 			array( 'area' => 'woocommerce' )
 		);
 		return true;
@@ -541,40 +742,58 @@ class SiteAssure_Cloud {
 		if ( ! $this->is_connected() ) {
 			return new WP_Error( 'not_connected', __( 'Connect this website to SiteAssure Cloud before synchronizing the test customer.', 'site-assurance' ) );
 		}
+		$credentials = $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER );
+		if ( empty( $credentials['user_id'] ) ) {
+			return new WP_Error( 'woocommerce_test_customer_missing', __( 'No managed WooCommerce test customer is saved.', 'site-assurance' ) );
+		}
+		$user = $this->managed_woocommerce_test_user( $credentials );
+		if ( ! $user || ! empty( $credentials['revoked'] ) || ! $this->is_woocommerce_test_user_eligible( $user ) ) {
+			$this->revoke_woocommerce_test_user_credentials( $credentials, $user );
+			return $this->woocommerce_test_user_ineligible_error();
+		}
 		$entitlements = $this->get_entitlements();
 		$features     = isset( $entitlements['features'] ) && is_array( $entitlements['features'] ) ? $entitlements['features'] : array();
 		if ( empty( $features['woocommerce_browser_checks'] ) ) {
 			return new WP_Error( 'woocommerce_test_customer_not_included', __( 'The current cloud plan does not include authenticated WooCommerce browser checks.', 'site-assurance' ) );
 		}
-		$credentials = $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER );
-		if ( empty( $credentials['username'] ) || empty( $credentials['password'] ) || empty( $credentials['login_url'] ) ) {
+		if ( empty( $credentials['password'] ) ) {
 			return new WP_Error( 'woocommerce_test_customer_missing', __( 'No managed WooCommerce test customer is saved.', 'site-assurance' ) );
 		}
-		$user_id = absint( isset( $credentials['user_id'] ) ? $credentials['user_id'] : 0 );
-		$user    = $user_id ? get_user_by( 'id', $user_id ) : false;
-		if ( ! $user || ! get_user_meta( $user_id, '_siteassure_managed_test_customer', true ) ) {
-			return new WP_Error( 'woocommerce_test_customer_missing', __( 'The managed Assurance Test User could not be found. Remove the saved test-user configuration and create it again.', 'site-assurance' ) );
+		$this->approve_woocommerce_test_user_for_ultimate_member( $user->ID );
+		$login_url = $this->woocommerce_test_user_login_url();
+		if ( $credentials !== $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER ) ) {
+			return new WP_Error( 'woocommerce_test_customer_changed', __( 'The Assurance Test User changed during synchronization. Try again.', 'site-assurance' ) );
 		}
-		if ( ! wp_check_password( (string) $credentials['password'], $user->user_pass, $user_id ) ) {
+		$user = $this->managed_woocommerce_test_user( $credentials );
+		if ( ! $user || ! $this->is_woocommerce_test_user_eligible( $user ) ) {
+			$this->revoke_woocommerce_test_user_credentials( $credentials, $user );
+			return $this->woocommerce_test_user_ineligible_error();
+		}
+		if ( ! wp_check_password( (string) $credentials['password'], $user->user_pass, $user->ID ) ) {
 			return new WP_Error( 'woocommerce_test_customer_password_changed', __( 'The Assurance Test User password changed locally. Use Refresh Cloud Credentials to rotate and synchronize it.', 'site-assurance' ) );
 		}
-		$this->approve_woocommerce_test_user_for_ultimate_member( $user_id );
-		$credentials['username']   = sanitize_user( $user->user_login, true );
-		$credentials['login_url']  = $this->woocommerce_test_user_login_url();
-		$credentials['updated_at'] = $this->iso_now();
-		$saved = $this->save_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER, $credentials );
-		if ( is_wp_error( $saved ) ) {
-			return $saved;
-		}
-		return $this->signed_request(
+		$result = $this->signed_request(
 			'PUT',
 			'woocommerce-test-credentials',
 			array(
 				'username'  => (string) $credentials['username'],
 				'password'  => (string) $credentials['password'],
-				'login_url' => esc_url_raw( $credentials['login_url'] ),
+				'login_url' => $login_url,
 			)
 		);
+		$latest = $this->get_encrypted_option( self::OPTION_WOOCOMMERCE_TEST_USER );
+		if ( $latest === $credentials ) {
+			return $result;
+		}
+		// A credential upload already in flight can finish after a revocation.
+		if ( ! $latest ) {
+			$this->revoke_remote_woocommerce_test_user_credentials();
+		} elseif ( ! empty( $latest['revoked'] ) ) {
+			$this->revoke_woocommerce_test_user_credentials( $latest, false, true );
+		} else {
+			$this->schedule_remote_monitor_sync();
+		}
+		return new WP_Error( 'woocommerce_test_customer_changed', __( 'The Assurance Test User changed during synchronization. Try again.', 'site-assurance' ) );
 	}
 
 	/** Return the current WordPress login route with checkout as its destination. */
@@ -667,6 +886,27 @@ class SiteAssure_Cloud {
 		return ! empty( $status['configured'] );
 	}
 
+	/** Use the site's default WPGlobus language for its cloud name. */
+	private function reported_site_name() {
+		$name = wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES );
+		if ( preg_match( '/^\s*\{:[a-z][a-z0-9_-]+\}/i', $name )
+			&& preg_match_all( '/\{:([a-z][a-z0-9_-]+)\}(.*?)\{:\}/is', $name, $translations, PREG_SET_ORDER ) ) {
+			$language = is_callable( array( 'WPGlobus', 'Config' ) ) ? ( WPGlobus::Config()->default_language ?? '' ) : '';
+			$fallback = '';
+			foreach ( $translations as $translation ) {
+				$title = sanitize_text_field( $translation[2] );
+				if ( '' === $title ) continue;
+				if ( '' === $fallback ) $fallback = $title;
+				if ( 0 === strcasecmp( $language, $translation[1] ) ) {
+					$fallback = $title;
+					break;
+				}
+			}
+			$name = $fallback;
+		}
+		return wp_html_excerpt( sanitize_text_field( $name ), 160 );
+	}
+
 	/** Request a verification code. */
 	public function request_pairing( $email ) {
 		$email = sanitize_email( $email );
@@ -679,7 +919,7 @@ class SiteAssure_Cloud {
 			array(
 				'email'     => $email,
 				'site_url'  => home_url( '/' ),
-				'site_name' => wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ),
+				'site_name' => $this->reported_site_name() ?: wp_parse_url( home_url( '/' ), PHP_URL_HOST ),
 			)
 		);
 		if ( is_wp_error( $response ) ) {
@@ -1013,6 +1253,7 @@ class SiteAssure_Cloud {
 		$payload = array(
 				'plugin_version'    => SITEASSURE_VERSION,
 				'wordpress_version' => get_bloginfo( 'version' ),
+				'site_name'         => $this->reported_site_name(),
 				'php_version'       => PHP_VERSION,
 				'site_time'         => $this->iso_now(),
 				'status'            => $status,
@@ -1345,6 +1586,7 @@ class SiteAssure_Cloud {
 
 	/** Send external critical-page and browser form-visibility monitor definitions. */
 	public function send_remote_monitors() {
+		$this->reconcile_woocommerce_test_user();
 		if ( ! $this->is_reporting_active() ) {
 			return new WP_Error( $this->is_connected() ? 'cloud_paused' : 'not_connected', $this->is_connected() ? __( 'Cloud monitoring is currently paused for this website.', 'site-assurance' ) : __( 'This website is not connected to SiteAssure Cloud.', 'site-assurance' ) );
 		}
@@ -1378,6 +1620,7 @@ class SiteAssure_Cloud {
 				'browser_enabled'     => false,
 				'content_baseline_word_count' => isset( $uptime_baseline['word_count'] ) ? absint( $uptime_baseline['word_count'] ) : null,
 				'content_baseline_updated_at' => $uptime_baseline_updated_at,
+				'content_baseline_accepted'   => ! empty( $uptime_baseline['accepted_by_user'] ),
 				'content_refresh_revision'     => ! empty( $uptime_refresh['revision'] ) ? sanitize_text_field( $uptime_refresh['revision'] ) : null,
 				'content_refresh_requested_at' => $uptime_refresh_requested_at,
 			);
@@ -1415,19 +1658,16 @@ class SiteAssure_Cloud {
 				'browser_enabled'    => false,
 				'content_baseline_word_count' => isset( $baseline['word_count'] ) ? absint( $baseline['word_count'] ) : null,
 				'content_baseline_updated_at' => $baseline_updated_at,
+				'content_baseline_accepted'   => ! empty( $baseline['accepted_by_user'] ),
 				'content_refresh_revision'    => ! empty( $refresh['revision'] ) ? sanitize_text_field( $refresh['revision'] ) : null,
 				'content_refresh_requested_at'=> $refresh_requested_at,
 			);
 		}
 
 
-		$woocommerce_schedule = isset( $settings['cloud_woocommerce_schedule'] ) ? sanitize_key( $settings['cloud_woocommerce_schedule'] ) : 'disabled';
-		$woocommerce_schedule = in_array( $woocommerce_schedule, array( 'disabled', 'daily', 'weekly' ), true ) ? $woocommerce_schedule : 'disabled';
-		$woocommerce_post_update = ! empty( $settings['cloud_woocommerce_post_update'] );
-		$woocommerce_monitor_enabled = 'disabled' !== $woocommerce_schedule || $woocommerce_post_update;
-
-		if ( SiteAssure_Utils::is_woocommerce_active() && $woocommerce_monitor_enabled ) {
-			$schedule     = $woocommerce_schedule;
+		if ( SiteAssure_Utils::is_woocommerce_active() ) {
+			$schedule     = sanitize_key( $settings['cloud_woocommerce_schedule'] );
+			$schedule     = in_array( $schedule, array( 'disabled', 'daily', 'weekly' ), true ) ? $schedule : 'disabled';
 			$gateway_data = array();
 			foreach ( $this->scanner->get_gateway_data() as $gateway ) {
 				if ( empty( $gateway['id'] ) || empty( $gateway['enabled'] ) ) {
@@ -1446,14 +1686,18 @@ class SiteAssure_Cloud {
 			$configured_profiles = SiteAssure_Utils::checkout_profiles( $settings );
 			foreach ( $configured_profiles as $profile ) {
 				$product_id = absint( $profile['product_id'] );
-				$candidate_rows = SiteAssure_Utils::woocommerce_checkout_candidates( $product_id, 50 );
 				$expected   = array();
 				foreach ( (array) $profile['expected_gateways'] as $gateway_id ) {
 					if ( isset( $gateway_data[ $gateway_id ] ) ) {
 						$expected[] = $gateway_data[ $gateway_id ];
 					}
 				}
-				if ( empty( $candidate_rows ) || empty( $profile['language'] ) || empty( $profile['currency'] ) || empty( $expected ) ) {
+				if ( empty( $profile['language'] ) || empty( $profile['currency'] ) || empty( $expected ) ) {
+					$invalid_profile = true;
+					continue;
+				}
+				$candidate_rows = SiteAssure_Utils::woocommerce_checkout_candidates( $product_id, 50 );
+				if ( empty( $candidate_rows ) ) {
 					$invalid_profile = true;
 					continue;
 				}
@@ -1515,6 +1759,7 @@ class SiteAssure_Cloud {
 					'browser_enabled'    => true,
 					'journey_schedule'   => $schedule,
 					'journey_post_update_enabled' => ! empty( $settings['cloud_woocommerce_post_update'] ),
+					'journey_settings_updated_at' => $settings['cloud_woocommerce_schedule_updated_at'] ?: null,
 					'woocommerce'        => array( 'profiles' => $profiles ),
 				);
 			}
@@ -1552,6 +1797,7 @@ class SiteAssure_Cloud {
 				'form_id'               => sanitize_text_field( (string) $form['id'] ),
 				'transaction_supported' => ! empty( $form['transaction_supported'] ) && ! in_array( isset( $form['lifecycle_status'] ) ? $form['lifecycle_status'] : '', array( 'deleted', 'unpublished' ), true ),
 				'transaction_reason'    => isset( $form['transaction_reason'] ) ? wp_html_excerpt( sanitize_text_field( $form['transaction_reason'] ), 500, '…' ) : '',
+				'formidable_registration_validation' => 'formidable' === $provider_key && ! empty( $form['registration_validation'] ),
 				'monitor_key'           => 'form-visibility:' . sanitize_key( str_replace( ':', '-', $form['key'] ) ) . ':' . substr( sha1( strtolower( $url ) ), 0, 12 ),
 				'monitor_type'          => 'form_visibility',
 				'label'                 => sprintf( /* translators: %s: form or protected-function name. */ __( '%s form visibility', 'site-assurance' ), sanitize_text_field( isset( $form['title'] ) ? $form['title'] : $form['key'] ) ),
@@ -1938,6 +2184,9 @@ class SiteAssure_Cloud {
 			$context['run_type']            = $run_type;
 			$context['workflow']            = isset( $profile['workflow'] ) && is_array( $profile['workflow'] ) ? $profile['workflow'] : array();
 			$context['form_implementation'] = isset( $context['workflow']['implementation'] ) ? sanitize_key( $context['workflow']['implementation'] ) : '';
+			$context['formidable_registration_validation'] = 'formidable_forms' === $provider && ! empty( $profile['registration_validation_url'] );
+			$context['formidable_registration_submission'] = $context['formidable_registration_validation']
+				&& 'standard' === $scenario && true === ( $test['formidable_registration_submission'] ?? false );
 			$context['antispam_profile']     = isset( $profile['antispam'] ) && is_array( $profile['antispam'] ) ? $profile['antispam'] : array();
 			$compatibility                  = isset( $profile['compatibility'] ) && is_array( $profile['compatibility'] ) ? $profile['compatibility'] : array();
 			$context['action_suppression_required'] = ! empty( $compatibility['action_suppression_required'] );
@@ -1947,14 +2196,6 @@ class SiteAssure_Cloud {
 			$context['expected_suppressed_actions'] = isset( $compatibility['suppressed_actions'] ) && is_array( $compatibility['suppressed_actions'] )
 				? array_slice( $compatibility['suppressed_actions'], 0, 50 )
 				: array();
-			if ( 'formidable_forms' === $provider ) {
-				// This flag is derived from the plugin-generated profile, not from
-				// browser input. It authorizes the request-scoped suppression of every
-				// downstream registration/notification action while the public form
-				// submission itself is still exercised.
-				$context['formidable_registration_actions_suppressed'] = ! empty( $profile['compatibility']['registration_actions_suppressed'] ) || ! empty( $profile['compatibility']['validation_only'] );
-				$context['formidable_verification_mail_expected'] = ! empty( $profile['compatibility']['verification_mail_probe'] );
-			}
 			$context['used']                = false;
 			if ( 'wpforms' === $provider ) {
 				$context['wpforms_render_url'] = $profile['form_url'];
@@ -2015,6 +2256,107 @@ class SiteAssure_Cloud {
 		return in_array( sanitize_key( $provider ), array( 'elementor_forms', 'divi_forms' ), true );
 	}
 
+	/** Process the assigned registration test outside the public signup controller. */
+	public function validate_formidable_registration_test( WP_REST_Request $request ) {
+		$body   = strlen( $request->get_body() ) <= 100000 ? $request->get_json_params() : null;
+		$run_id = is_string( $body['run_id'] ?? null ) ? sanitize_text_field( $body['run_id'] ) : '';
+		$token  = is_string( $body['authorization_token'] ?? null ) ? sanitize_text_field( $body['authorization_token'] ) : '';
+		$form_id = $body['form_id'] ?? '';
+		$values  = $body['form_values'] ?? null;
+		$denied  = new WP_Error( 'siteassure_formidable_validation_not_authorized', __( 'The registration field check was not authorized.', 'site-assurance' ), array( 'status' => 409 ) );
+		if ( ! $run_id || ! $token || ! is_string( $form_id ) || ! is_string( $values ) || strlen( $values ) > 65000 ) {
+			return $denied;
+		}
+		$key    = $this->form_test_transient_key( $run_id );
+		$stored = get_transient( $key );
+		if ( ! is_array( $stored ) || ! empty( $stored['used'] ) || empty( $stored['formidable_registration_validation'] )
+			|| 'formidable_forms' !== ( $stored['provider'] ?? '' ) || $form_id !== (string) $stored['form_id']
+			|| ! hash_equals( (string) ( $stored['authorization_token'] ?? '' ), $token ) ) {
+			return $denied;
+		}
+		$context = $this->validate_form_test_token( $token, $stored );
+		if ( is_wp_error( $context ) ) {
+			return $denied;
+		}
+		$claim = false;
+		if ( ! empty( $stored['formidable_registration_submission'] ) && 'standard' === $context['scenario']
+			&& SiteAssure_Formidable_Registration_Test::available() ) {
+			$claim = SiteAssure_Formidable_Registration_Test::reserve( $context, $token );
+			if ( ! $claim ) {
+				return $denied;
+			}
+		}
+		$stored['used'] = true;
+		if ( ! set_transient( $key, $stored, 5 * MINUTE_IN_SECONDS ) ) {
+			return $denied;
+		}
+
+		$adapter = $this->form_auditor->get_adapter( 'formidable' );
+		$prepared = $adapter ? $adapter->prepare_registration_test( $context['form_id'], $values ) : $denied;
+		$checked = is_array( $prepared );
+		$errors  = $checked ? $prepared['errors'] : array();
+		$passed  = $checked && ! $errors;
+		$code    = $checked ? ( $passed ? 'validation_only_passed' : 'validation_only_failed' ) : 'FORM_REGISTRATION_VALIDATION_INCONCLUSIVE';
+		$message = $passed
+			? __( 'Formidable accepted the registration fields. The check finished before saving an entry or running signup actions.', 'site-assurance' )
+			: ( $checked ? __( 'Formidable rejected one or more registration fields during the read-only check.', 'site-assurance' ) : $prepared->get_error_message() );
+		$invalid_fields = array();
+		foreach ( $checked ? array_slice( array_keys( $errors ), 0, 20 ) : array() as $key_name ) {
+			if ( preg_match( '/^field([0-9]+)$/D', (string) $key_name, $match ) ) {
+				$invalid_fields[] = $match[1];
+			}
+		}
+		if ( $invalid_fields ) {
+			$message = sprintf( /* translators: %s: Formidable field IDs. */ __( 'Formidable rejected registration values for field IDs %s.', 'site-assurance' ), implode( ', ', $invalid_fields ) );
+		}
+		$payload = array(
+			'submission_status'   => $passed ? 'passed' : 'failed',
+			'mail_handoff_status' => 'unknown',
+			'response_code'       => $code,
+			'response_message'    => $message,
+			'evidence'            => array(
+				'registration_validation'   => true,
+				'provider_result_observed'  => $checked,
+				'validation_only'           => true,
+				'provider_submission_skipped' => true,
+				'entry_created'             => false,
+				'entry_cleanup'             => 'not_applicable',
+				'invalid_field_ids'         => $invalid_fields,
+			),
+		);
+		if ( $passed && $claim ) {
+			$result  = SiteAssure_Formidable_Registration_Test::run( $prepared['values'], $prepared['sensitive_fields'], $prepared['automation_actions'], $context, $claim );
+			$sent    = count( array_filter( $result['notifications'], static function( $action ) { return 'handed_off' === $action['status']; } ) );
+			$failed  = count( array_filter( $result['notifications'], static function( $action ) { return 'failed' === $action['status']; } ) );
+			$cleaned = 'deleted' === $result['entry_cleanup'];
+			$saved   = $result['entry_created'] && $cleaned;
+			$payload['submission_status']   = $saved ? 'passed' : 'failed';
+			$payload['mail_handoff_status'] = $failed ? 'failed' : ( $sent ? 'passed' : 'unknown' );
+			$payload['mail_successes']      = $sent;
+			$payload['mail_failures']       = $failed;
+			$payload['response_code']       = ! $cleaned ? 'entry_cleanup_failed' : ( $saved ? 'formidable_registration_entry_saved' : 'entry_not_created' );
+			$payload['response_message']    = ! $cleaned
+				? __( 'SiteAssure could not confirm removal of the temporary Formidable entry. Cleanup will be retried.', 'site-assurance' )
+				: ( $saved
+					? __( 'Formidable saved and removed the temporary entry. Account creation and other entry actions were skipped.', 'site-assurance' )
+					: __( 'Formidable accepted the fields but could not confirm the temporary entry save.', 'site-assurance' ) );
+			$payload['evidence'] = array_merge( $payload['evidence'], array(
+				'formidable_registration_submission' => true,
+				'registration_actions_suppressed'    => true,
+				'validation_only'                    => false,
+				'provider_submission_skipped'       => false,
+				'entry_created'                      => $result['entry_created'],
+				'entry_cleanup'                      => $result['entry_cleanup'],
+				'registration_notifications'        => $result['notifications'],
+			) );
+		}
+		delete_transient( $key );
+		$this->deliver_form_test_site_result( $run_id, $payload );
+		// Keep the browser response compatible with runners that report field validation.
+		// The signed site result above is authoritative for entry and email evidence.
+		return rest_ensure_response( array( 'code' => $code, 'accepted' => $passed, 'validation_failed' => $checked && ! $passed ) );
+	}
+
 	/** Validate a cloud-issued form-test token against this site's current secret. */
 	private function validate_form_test_token( $token, $expected = array() ) {
 		$parts = explode( '.', (string) $token, 2 );
@@ -2063,13 +2405,6 @@ class SiteAssure_Cloud {
 			'run_type'       => sanitize_key( isset( $payload['run_type'] ) ? $payload['run_type'] : 'operational' ),
 			'scenario'       => sanitize_key( isset( $payload['scenario'] ) ? $payload['scenario'] : 'standard' ),
 		);
-		if ( 'formidable_forms' === $context['provider'] ) {
-			// These capabilities are derived from the plugin-generated profile and
-			// retained in the token-bound local transient. They are never accepted
-			// from browser fields or unsigned request data.
-			$context['formidable_registration_actions_suppressed'] = ! empty( $expected['formidable_registration_actions_suppressed'] );
-			$context['formidable_verification_mail_expected']       = ! empty( $expected['formidable_verification_mail_expected'] );
-		}
 		$context['action_suppression_required'] = ! empty( $expected['action_suppression_required'] );
 		$context['expected_configured_action_types'] = isset( $expected['expected_configured_action_types'] ) && is_array( $expected['expected_configured_action_types'] )
 			? array_slice( $expected['expected_configured_action_types'], 0, 50 )
@@ -2131,7 +2466,7 @@ class SiteAssure_Cloud {
 	}
 
 	/**
-	 * Authorize WPForms browser rendering and either AJAX or standard processing.
+	 * Authorize signed browser rendering and provider submission requests.
 	 *
 	 * A GET request may use the one-time authorization without consuming it so
 	 * WPForms can omit frontend CAPTCHA initialization. Only the actual form POST
@@ -2143,14 +2478,22 @@ class SiteAssure_Cloud {
 			$this->maybe_authorize_wpforms_test_render();
 		}
 		$credentials = $this->request_form_test_credentials();
-		if ( ! $credentials['run_id'] && ! $credentials['token'] ) {
-			return;
-		}
 		// phpcs:disable WordPress.Security.NonceVerification.Missing -- Only classify the request before checking the signed token.
 		$action = isset( $_POST['action'] ) && is_string( $_POST['action'] ) ? sanitize_key( wp_unslash( $_POST['action'] ) ) : '';
 		$wpforms_post = 'POST' === $method && ( isset( $_POST['wpforms']['id'] ) || 'wpforms_submit' === $action || SiteAssure_WPForms_Test_Uploads::is_upload_action( $action ) );
+		$formidable_action = $action ?: ( isset( $_GET['action'] ) && is_string( $_GET['action'] ) ? sanitize_key( wp_unslash( $_GET['action'] ) ) : '' );
+		$formidable_post = 'POST' === $method && ( isset( $_POST['frm_action'], $_POST['form_id'] )
+			|| in_array( $formidable_action, array( 'frm_entries_create', 'frm_entries_update', 'frm_entries_validate', 'frm_submit_form', 'frm_validate_form' ), true ) );
+		$formidable_test_marked = $formidable_post && ( isset( $_POST['_siteassure_test_run'] ) || isset( $_POST['_siteassure_test_token'] )
+			|| isset( $_SERVER['HTTP_X_WP_SITEASSURE_TEST_RUN'] ) || isset( $_SERVER['HTTP_X_WP_SITEASSURE_TEST_TOKEN'] ) );
 		// phpcs:enable WordPress.Security.NonceVerification.Missing
-		$stored = get_transient( $this->form_test_transient_key( $credentials['run_id'] ) );
+		if ( ! $credentials['run_id'] && ! $credentials['token'] && ! $formidable_test_marked ) {
+			return;
+		}
+		$stored = $credentials['run_id'] ? get_transient( $this->form_test_transient_key( $credentials['run_id'] ) ) : false;
+		$provider = is_array( $stored ) ? sanitize_key( $stored['provider'] ?? '' ) : '';
+		$formidable_post = $formidable_post || ( 'POST' === $method && 'formidable_forms' === $provider );
+		$rejection_code = $formidable_post ? 'siteassure_formidable_test_not_authorized' : ( $wpforms_post ? 'siteassure_wpforms_test_not_authorized' : '' );
 		if ( $wpforms_post && wp_doing_ajax() && SiteAssure_WPForms_Test_Uploads::is_upload_action( $action ) && ! empty( $stored['authorization_token'] ) ) {
 			$proof = isset( $_SERVER['HTTP_X_WP_SITEASSURE_UPLOAD_PROOF'] ) && is_string( $_SERVER['HTTP_X_WP_SITEASSURE_UPLOAD_PROOF'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_WP_SITEASSURE_UPLOAD_PROOF'] ) ) : '';
 			$expected = hash_hmac( 'sha256', "wpforms-modern-upload-v1\n" . (string) $stored['form_id'], (string) $stored['authorization_token'] );
@@ -2158,23 +2501,25 @@ class SiteAssure_Cloud {
 				$credentials['token'] = $stored['authorization_token'];
 			}
 		}
-		if ( ! is_array( $stored ) || ! in_array( sanitize_key( isset( $stored['provider'] ) ? $stored['provider'] : '' ), array( 'contact_form_7', 'wpforms', 'gravity_forms', 'formidable_forms', 'elementor_forms', 'divi_forms' ), true ) || empty( $stored['authorization_token'] ) || ! hash_equals( (string) $stored['authorization_token'], $credentials['token'] ) ) {
-			if ( $wpforms_post ) {
-				wp_send_json_error( array( 'code' => 'siteassure_wpforms_test_not_authorized' ), 409 );
+		if ( ! in_array( $provider, array( 'contact_form_7', 'wpforms', 'gravity_forms', 'formidable_forms', 'elementor_forms', 'divi_forms' ), true ) || empty( $stored['authorization_token'] ) || ! hash_equals( (string) $stored['authorization_token'], $credentials['token'] ) ) {
+			if ( $rejection_code ) {
+				wp_send_json_error( array( 'code' => $rejection_code ), 409 );
 			}
 			return;
 		}
 		$context = $this->validate_form_test_token( $credentials['token'], $stored );
 		if ( is_wp_error( $context ) ) {
-			if ( $wpforms_post ) {
-				wp_send_json_error( array( 'code' => 'siteassure_wpforms_test_not_authorized' ), 409 );
+			if ( $rejection_code ) {
+				wp_send_json_error( array( 'code' => $rejection_code ), 409 );
 			}
 			return;
 		}
 
-		$provider = sanitize_key( isset( $stored['provider'] ) ? $stored['provider'] : '' );
 		if ( $wpforms_post && ( 'wpforms' !== $provider || ! empty( $stored['used'] ) ) ) {
 			wp_send_json_error( array( 'code' => 'siteassure_wpforms_test_not_authorized' ), 409 );
+		}
+		if ( $formidable_post && 'formidable_forms' !== $provider ) {
+			wp_send_json_error( array( 'code' => 'siteassure_formidable_test_not_authorized' ), 409 );
 		}
 		if ( $wpforms_post && wp_doing_ajax() && $this->authorize_wpforms_test_upload( $stored, $context, $action ) ) {
 			return;
@@ -2196,6 +2541,9 @@ class SiteAssure_Cloud {
 		$this->maybe_authorize_form_test_submission( $provider, $credentials, $stored, $context );
 		if ( $wpforms_post && ! $this->authorized_form_test ) {
 			wp_send_json_error( array( 'code' => 'siteassure_wpforms_test_not_authorized' ), 409 );
+		}
+		if ( $formidable_post && ! $this->form_auditor->is_cloud_formidable_test_running() ) {
+			wp_send_json_error( array( 'code' => 'siteassure_formidable_test_not_authorized' ), 409 );
 		}
 	}
 
@@ -2311,6 +2659,15 @@ class SiteAssure_Cloud {
 		$stored_form_id = $this->is_string_form_provider( $provider ) ? sanitize_text_field( $stored['form_id'] ) : absint( $stored['form_id'] );
 		if ( ! $form_id || $form_id !== $stored_form_id ) {
 			return;
+		}
+		if ( 'formidable_forms' === $provider ) {
+			$adapter = $this->form_auditor->get_adapter( 'formidable' );
+			// Older plugin versions may already have prepared a registration run.
+			// Check both its saved mode and the current form before native processing.
+			if ( ! empty( $stored['formidable_registration_validation'] ) || ! empty( $stored['formidable_registration_actions_suppressed'] ) || ! empty( $stored['formidable_verification_mail_expected'] )
+				|| ! $adapter || ! $adapter->allows_cloud_submission( $form_id ) ) {
+				wp_send_json_error( array( 'code' => 'siteassure_formidable_test_blocked' ), 409 );
+			}
 		}
 		if ( 'wpforms' === $provider ) {
 			if ( wp_doing_ajax() && ( $_POST['action'] ?? '' ) !== 'wpforms_submit' ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The signed token has already been verified.
@@ -2449,8 +2806,6 @@ class SiteAssure_Cloud {
 				'mail_failures'       => isset( $result['mail_failures'] ) ? absint( $result['mail_failures'] ) : 0,
 				'evidence'            => isset( $result['evidence'] ) && is_array( $result['evidence'] ) ? $result['evidence'] : array(),
 			);
-			$payload['evidence']['result_recorded_at'] = $this->iso_now();
-			$payload['evidence']['result_report_attempt'] = 1;
 			if ( ! empty( $this->authorized_form_test['wpforms_upload_root'] ) ) {
 				$cleaned = SiteAssure_WPForms_Test_Uploads::cleanup( $run_id );
 				$payload['evidence']['upload_cleanup'] = $cleaned ? 'deleted' : 'failed';
@@ -2458,21 +2813,24 @@ class SiteAssure_Cloud {
 					wp_clear_scheduled_hook( SiteAssure_WPForms_Test_Uploads::CLEANUP_HOOK, array( $run_id ) );
 				}
 			}
-			$delivery = $this->signed_request(
-				'POST',
-				'form-tests/' . rawurlencode( $run_id ) . '/site-result',
-				$payload
-			);
-			if ( is_wp_error( $delivery ) ) {
-				if ( $this->is_retryable_error( $delivery ) ) {
-					$this->queue_form_test_result( $run_id, $payload, 1 );
-				} else {
-					$this->log_form_test_result_delivery_failure( $run_id, $delivery );
-				}
-			}
+			$this->deliver_form_test_site_result( $run_id, $payload );
 		}
 		delete_transient( $this->form_test_transient_key( $run_id ) );
 		$this->authorized_form_test = array();
+	}
+
+	/** Send signed website evidence and retain retryable delivery failures. */
+	private function deliver_form_test_site_result( $run_id, $payload ) {
+		$payload['evidence']['result_recorded_at'] = $this->iso_now();
+		$payload['evidence']['result_report_attempt'] = 1;
+		$delivery = $this->signed_request( 'POST', 'form-tests/' . rawurlencode( $run_id ) . '/site-result', $payload );
+		if ( is_wp_error( $delivery ) ) {
+			if ( $this->is_retryable_error( $delivery ) ) {
+				$this->queue_form_test_result( $run_id, $payload, 1 );
+			} else {
+				$this->log_form_test_result_delivery_failure( $run_id, $delivery );
+			}
+		}
 	}
 
 	/** Queue a privacy-safe form-test site result for bounded redelivery. */
@@ -3217,7 +3575,6 @@ class SiteAssure_Cloud {
 		$schedule        = isset( $settings['cloud_woocommerce_schedule'] ) ? sanitize_key( $settings['cloud_woocommerce_schedule'] ) : 'disabled';
 		$schedule        = in_array( $schedule, array( 'disabled', 'daily', 'weekly' ), true ) ? $schedule : 'disabled';
 		$post_update_enabled = ! empty( $settings['cloud_woocommerce_post_update'] );
-		$enabled         = 'disabled' !== $schedule || $post_update_enabled;
 		$ready_profiles  = array_filter( $profiles, static function( $profile ) {
 			return ! empty( SiteAssure_Utils::woocommerce_checkout_candidates( ! empty( $profile['product_id'] ) ? absint( $profile['product_id'] ) : 0, 1 ) )
 				&& ! empty( $profile['language'] ) && ! empty( $profile['currency'] ) && ! empty( $profile['expected_gateways'] );
@@ -3227,19 +3584,14 @@ class SiteAssure_Cloud {
 			$expected = array_merge( $expected, (array) $profile['expected_gateways'] );
 		}
 		$expected        = array_values( array_unique( array_filter( array_map( 'sanitize_key', $expected ) ) ) );
-		$configured      = $enabled || $product_id > 0;
-		$ready           = $woocommerce && $enabled && count( $ready_profiles ) === count( $profiles ) && ! empty( $ready_profiles );
+		$configured      = $product_id > 0 || ! empty( $expected ) || 'disabled' !== $schedule || $post_update_enabled;
+		$ready           = $woocommerce && count( $ready_profiles ) === count( $profiles ) && ! empty( $ready_profiles );
 		$issue_code      = '';
 		$issue_message   = '';
 
 		if ( ! $woocommerce ) {
 			$issue_code    = 'woocommerce_inactive';
 			$issue_message = __( 'WooCommerce is not active on the website.', 'site-assurance' );
-		} elseif ( ! $enabled ) {
-			$issue_code    = 'monitoring_disabled';
-			$issue_message = $product_id
-				? __( 'A test product is selected, but cloud checkout monitoring is disabled in WordPress.', 'site-assurance' )
-				: __( 'Cloud checkout monitoring has not been enabled in WordPress.', 'site-assurance' );
 		} elseif ( empty( $primary_candidates ) ) {
 			$issue_code    = 'product_pool_empty';
 			$issue_message = __( 'No purchasable, in-stock simple product or variable-product variation is available for checkout testing.', 'site-assurance' );
@@ -3249,7 +3601,7 @@ class SiteAssure_Cloud {
 		}
 
 		return array(
-			'enabled'                 => $enabled,
+			'enabled'                 => $woocommerce && $configured,
 			'configured'              => $configured,
 			'ready'                   => $ready,
 			'product_id'              => $product_id ? (string) $product_id : '',

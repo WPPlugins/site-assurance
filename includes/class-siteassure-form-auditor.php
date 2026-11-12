@@ -238,6 +238,8 @@ class SiteAssure_Form_Auditor {
 		add_filter( 'wpforms_frontend_recaptcha_disable', array( $this, 'disable_wpforms_frontend_captcha_for_authorized_test' ), PHP_INT_MAX, 1 );
 		add_filter( 'wpforms_frontend_form_data', array( $this, 'disable_wpforms_form_captcha_for_authorized_test' ), PHP_INT_MAX, 1 );
 		add_filter( 'wpforms_process_before_form_data', array( $this, 'disable_wpforms_form_captcha_for_authorized_test' ), PHP_INT_MAX, 1 );
+		add_filter( 'wpforms_process_before_form_data', array( $this, 'suppress_wpforms_provider_connections' ), PHP_INT_MAX, 2 );
+		add_action( 'wpforms_process_anti_spam_entry_marked_as_spam', array( $this, 'record_wpforms_cloud_spam_entry' ), PHP_INT_MAX, 2 );
 		add_filter( 'wpforms_process_is_block_submission_by_spam_filtering_enabled', array( $this, 'allow_authorized_wpforms_spam_test' ), PHP_INT_MAX, 1 );
 		add_filter( 'wpforms_emails_send_email_data', array( $this, 'reroute_authorized_wpforms_mail_data' ), PHP_INT_MAX, 2 );
 		add_filter( 'wpcf7_mail_components', array( $this, 'reroute_authorized_cf7_mail_components' ), PHP_INT_MAX, 3 );
@@ -533,10 +535,6 @@ class SiteAssure_Form_Auditor {
 			'antispam_profile'   => isset( $context['antispam_profile'] ) && is_array( $context['antispam_profile'] ) ? $context['antispam_profile'] : $this->get_transaction_antispam_profile( $provider, $form_id ),
 			'antispam_bypasses'  => array(),
 			'antispam_block'     => null,
-			'formidable_registration_actions_suppressed' => 'formidable_forms' === $provider && ! empty( $context['formidable_registration_actions_suppressed'] ),
-			'formidable_verification_mail_expected' => 'formidable_forms' === $provider && ! empty( $context['formidable_verification_mail_expected'] ),
-			'formidable_verification_mail_requested' => false,
-			'formidable_verification_mail_handoff' => 'not_requested',
 			'suppressed_formidable_actions' => array(),
 			'action_suppression_required'    => ! empty( $context['action_suppression_required'] ),
 			'expected_configured_action_types' => array_values( array_slice( array_filter( array_map( 'sanitize_key', isset( $context['expected_configured_action_types'] ) ? (array) $context['expected_configured_action_types'] : array() ) ), 0, 50 ) ),
@@ -625,7 +623,10 @@ class SiteAssure_Form_Auditor {
 		if ( $this->is_cloud_elementor_atomic_test_running() ) {
 			$this->finalize_elementor_atomic_action_result( true );
 		}
-		if ( $this->is_cloud_wpforms_test_running() && empty( $this->cloud_form_test_context['response_code'] ) && function_exists( 'wpforms' ) ) {
+		if ( $this->is_cloud_wpforms_test_running() ) {
+			$this->cleanup_wpforms_saved_entry();
+		}
+		if ( $this->is_cloud_wpforms_test_running() && in_array( $this->cloud_form_test_context['response_code'], array( '', 'processing' ), true ) && function_exists( 'wpforms' ) ) {
 			try {
 				$app     = wpforms();
 				$process = is_object( $app ) && method_exists( $app, 'get' ) ? $app->get( 'process' ) : null;
@@ -640,9 +641,7 @@ class SiteAssure_Form_Auditor {
 			}
 		}
 		$context = $this->cloud_form_test_context;
-		$mail_handoff_status = isset( $context['formidable_verification_mail_handoff'] ) && in_array( $context['formidable_verification_mail_handoff'], array( 'passed', 'failed' ), true )
-			? $context['formidable_verification_mail_handoff']
-			: ( $context['mail_failures'] > 0 ? 'failed' : ( $context['mail_successes'] > 0 ? 'passed' : 'unknown' ) );
+		$mail_handoff_status = $context['mail_failures'] > 0 ? 'failed' : ( $context['mail_successes'] > 0 ? 'passed' : 'unknown' );
 		$is_elementor                  = 'elementor_forms' === sanitize_key( $context['provider'] );
 		$is_elementor_atomic           = $is_elementor && 'elementor_atomic' === sanitize_key( isset( $context['form_implementation'] ) ? $context['form_implementation'] : '' );
 		$configured_elementor_actions = $this->sanitize_elementor_action_descriptors( isset( $context['configured_elementor_actions'] ) ? $context['configured_elementor_actions'] : array() );
@@ -701,7 +700,10 @@ class SiteAssure_Form_Auditor {
 				'authorized_at'                    => ! empty( $context['authorized_at'] ) ? gmdate( 'Y-m-d\TH:i:s.000\Z', absint( $context['authorized_at'] ) ) : '',
 				'request_transport'                => sanitize_key( isset( $context['request_transport'] ) ? $context['request_transport'] : 'unknown' ),
 				'form_implementation'               => sanitize_key( isset( $context['form_implementation'] ) ? $context['form_implementation'] : '' ),
-				'provider_result_observed'          => ! empty( $context['response_code'] ),
+				'provider_result_observed'          => ! empty( $context['response_code'] )
+					&& ( 'wpforms' !== $context['provider'] || 'processing' !== $context['response_code'] ),
+				'wpforms_entry_save_observed'       => ! empty( $context['wpforms_saved_entry'] ),
+				'wpforms_completion_source'         => sanitize_key( $context['wpforms_completion_source'] ?? '' ),
 				'provider_result_observed_at'       => sanitize_text_field( isset( $context['provider_result_observed_at'] ) ? $context['provider_result_observed_at'] : '' ),
 				'mail_observed'                     => ( absint( $context['mail_successes'] ) + absint( $context['mail_failures'] ) ) > 0,
 				'mail_observed_at'                  => sanitize_text_field( isset( $context['mail_observed_at'] ) ? $context['mail_observed_at'] : '' ),
@@ -724,13 +726,7 @@ class SiteAssure_Form_Auditor {
 				'antispam_bypasses'                 => isset( $context['antispam_bypasses'] ) && is_array( $context['antispam_bypasses'] ) ? $context['antispam_bypasses'] : array(),
 				'antispam_block'                    => isset( $context['antispam_block'] ) && is_array( $context['antispam_block'] ) ? $context['antispam_block'] : null,
 				'suppressed_gravity_forms_feeds'     => array_values( array_slice( $context['suppressed_gravity_forms_feeds'] ?? array(), 0, 50 ) ),
-				'formidable_registration_actions_suppressed' => ! empty( $context['formidable_registration_actions_suppressed'] ),
-				'siteassure_verification_mail_expected' => ! empty( $context['formidable_verification_mail_expected'] ),
-				'siteassure_verification_mail_requested' => ! empty( $context['formidable_verification_mail_requested'] ),
-				'siteassure_verification_mail_handoff' => sanitize_key( isset( $context['formidable_verification_mail_handoff'] ) ? $context['formidable_verification_mail_handoff'] : 'not_requested' ),
-				'registration_dependent_notifications_exercised' => false,
 				'suppressed_formidable_actions'      => isset( $context['suppressed_formidable_actions'] ) && is_array( $context['suppressed_formidable_actions'] ) ? array_values( array_slice( $context['suppressed_formidable_actions'], 0, 20 ) ) : array(),
-				'user_creation_prevented'             => ! empty( $context['formidable_registration_actions_suppressed'] ),
 				'action_suppression_applied'           => ! empty( $context['action_suppression_applied'] ),
 				'expected_suppressed_actions'           => $expected_provider_actions,
 				'suppressed_provider_actions'           => $suppressed_provider_actions,
@@ -975,21 +971,64 @@ class SiteAssure_Form_Auditor {
 		$this->suppress_cloud_wpforms_test_side_effects( true );
 	}
 
-	/** Record successful WPForms processing, entry creation, and confirmation type. */
-	public function record_wpforms_cloud_submission_complete( $form_id, $entry_id, $form_data = array(), $fields = array() ) {
+	/** Keep native entry proof scoped to the authorized submission in this request. */
+	public function record_wpforms_cloud_entry_saved( $form_id, $entry_id, $form_data, $fields ) {
 		if ( ! $this->is_cloud_wpforms_test_running() || absint( $form_id ) !== absint( $this->cloud_form_test_context['form_id'] ) ) {
 			return;
 		}
+		$this->cloud_form_test_context['wpforms_saved_entry'] = array( 'form_data' => $form_data, 'fields' => $fields );
+		$this->remember_wpforms_test_entry( $entry_id );
+	}
+
+	/** Recover the provider result when its native AJAX confirmation completes first. */
+	public function record_wpforms_cloud_ajax_completion( $form_id, $response ) {
+		if ( ! $this->is_cloud_wpforms_test_running() || absint( $form_id ) !== absint( $this->cloud_form_test_context['form_id'] )
+			|| 'processing' !== $this->cloud_form_test_context['response_code'] || empty( $this->cloud_form_test_context['wpforms_saved_entry'] )
+			|| ! is_array( $response ) || ! empty( $response['errors'] ) || ! empty( $response['action_required'] )
+			|| ( empty( $response['confirmation'] ) && empty( $response['redirect_url'] ) ) ) {
+			return;
+		}
+		$saved = $this->cloud_form_test_context['wpforms_saved_entry'];
+		$this->record_wpforms_cloud_submission_complete( $form_id, $this->cloud_form_test_context['entry_id'], $saved['form_data'], $saved['fields'], 'ajax_confirmation' );
+	}
+
+	/** Record explicit spam disposition while retaining the exact test entry for cleanup. */
+	public function record_wpforms_cloud_spam_entry( $entry_id, $form_id ) {
+		if ( ! $this->is_cloud_wpforms_test_running() || absint( $form_id ) !== absint( $this->cloud_form_test_context['form_id'] ) ) {
+			return;
+		}
+		$this->remember_wpforms_test_entry( $entry_id );
+		$this->cloud_form_test_context['submission_status'] = 'failed';
+		$this->cloud_form_test_context['response_code'] = 'antispam_blocked';
+		$this->cloud_form_test_context['response_message'] = __( 'WPForms marked the controlled submission as spam.', 'site-assurance' );
+	}
+
+	private function remember_wpforms_test_entry( $entry_id ) {
+		$entry_id = absint( $entry_id );
+		if ( ! $entry_id || ! empty( $this->cloud_form_test_context['entry_id'] ) ) {
+			return;
+		}
+		$this->cloud_form_test_context['entry_id'] = $entry_id;
+		$this->cloud_form_test_context['entry_created'] = true;
+		$this->cloud_form_test_context['entry_cleanup'] = 'retained';
+		$this->cloud_form_test_context['entry_cleanup_reason'] = 'pending';
+	}
+
+	/** Record successful WPForms processing, entry creation, and confirmation type. */
+	public function record_wpforms_cloud_submission_complete( $form_id, $entry_id, $form_data = array(), $fields = array(), $source = 'process_complete' ) {
+		if ( ! $this->is_cloud_wpforms_test_running() || absint( $form_id ) !== absint( $this->cloud_form_test_context['form_id'] )
+			|| ! empty( $this->cloud_form_test_context['wpforms_completion_source'] )
+			|| 'antispam_blocked' === $this->cloud_form_test_context['response_code'] ) {
+			return;
+		}
+		$this->remember_wpforms_test_entry( $entry_id );
+		$this->cloud_form_test_context['wpforms_completion_source'] = $source;
 		$this->cloud_form_test_context['submission_status'] = 'passed';
 		$this->cloud_form_test_context['response_code']      = $this->cloud_form_test_context['mail_failures'] > 0 ? 'mail_failed' : 'submitted';
 		$this->cloud_form_test_context['response_message']   = $this->cloud_form_test_context['mail_failures'] > 0
 			? __( 'WPForms processed the controlled submission, but WordPress mail reported a failure.', 'site-assurance' )
 			: __( 'WPForms completed the controlled submission.', 'site-assurance' );
 		$this->cloud_form_test_context['response_message']   = $this->append_provider_suppression_message( $this->cloud_form_test_context['response_message'] );
-		$this->cloud_form_test_context['entry_id']           = absint( $entry_id );
-		$this->cloud_form_test_context['entry_created']      = absint( $entry_id ) > 0;
-		$this->cloud_form_test_context['entry_cleanup']      = absint( $entry_id ) > 0 ? 'retained' : 'not_applicable';
-		$this->cloud_form_test_context['entry_cleanup_reason'] = absint( $entry_id ) > 0 ? 'pending' : 'not_applicable';
 		$this->cloud_form_test_context['provider_result_observed_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' );
 		$upload_root = $this->cloud_form_test_context['wpforms_upload_root'];
 		if ( $upload_root ) {
@@ -1013,8 +1052,15 @@ class SiteAssure_Form_Auditor {
 			break;
 		}
 
-		// WPForms Pro creates a real entry before this action. This cleanup uses
-		// the native internal-call argument, not a logged-in visitor permission.
+	}
+
+	/** Run at result collection so native emails and confirmations can still read the entry. */
+	private function cleanup_wpforms_saved_entry() {
+		if ( 'retained' !== $this->cloud_form_test_context['entry_cleanup'] ) {
+			return;
+		}
+		$entry_id = absint( $this->cloud_form_test_context['entry_id'] );
+		$form_id = absint( $this->cloud_form_test_context['form_id'] );
 		if ( absint( $entry_id ) > 0 && function_exists( 'wpforms' ) ) {
 			try {
 				$app = wpforms();
@@ -1025,12 +1071,33 @@ class SiteAssure_Form_Auditor {
 					if ( is_object( $entries ) ) { break; }
 				}
 				if ( ! is_object( $entries ) && is_object( $app ) && isset( $app->entry ) ) { $entries = $app->entry; }
-				$this->cleanup_wpforms_controlled_entry( $entries, absint( $entry_id ), absint( $form_id ) );
+				$this->cleanup_wpforms_controlled_entry( $entries, $entry_id, $form_id );
 			} catch ( Throwable $exception ) {
 				$this->cloud_form_test_context['entry_cleanup'] = 'failed';
 				$this->cloud_form_test_context['entry_cleanup_reason'] = 'native_api_exception';
 			}
 		}
+	}
+
+	/** Remove actual connections from the signed request before add-ons can dispatch. */
+	public function suppress_wpforms_provider_connections( $form_data, $entry ) {
+		if ( ! $this->is_cloud_wpforms_test_running() || ! is_array( $form_data )
+			|| ! in_array( $this->cloud_form_test_context['request_transport'], array( 'wpforms_ajax', 'standard_post' ), true ) ) {
+			return $form_data;
+		}
+		$form_id = absint( $this->cloud_form_test_context['form_id'] );
+		if ( $form_id !== absint( $form_data['id'] ?? 0 ) || $form_id !== absint( $entry['id'] ?? 0 ) ) {
+			return $form_data;
+		}
+		// Reapply after WPForms/add-on initialization, before any processing hooks.
+		$this->suppress_cloud_wpforms_test_side_effects( true );
+		$adapter = $this->get_adapter( 'wpforms' );
+		$removed = $adapter ? $adapter->configured_provider_actions( $form_data ) : array();
+		unset( $form_data['providers'] );
+		if ( $removed ) {
+			$this->record_provider_action_suppression( $removed, 'wpforms_process_before_form_data' );
+		}
+		return $form_data;
 	}
 
 	/** Delete only the entry returned by this authorized submission and verify removal. */
@@ -1147,59 +1214,11 @@ class SiteAssure_Form_Auditor {
 		$this->cloud_form_test_context['entry_created'] = $entry_id > 0;
 		$this->cloud_form_test_context['entry_cleanup'] = $entry_id > 0 ? 'retained' : 'not_applicable';
 		$this->cloud_form_test_context['provider_result_observed_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' );
-		$this->send_formidable_verification_mail();
-		if ( 'failed' === $this->cloud_form_test_context['formidable_verification_mail_handoff'] ) {
-			$this->cloud_form_test_context['response_code']    = 'mail_failed';
-			$this->cloud_form_test_context['response_message'] = __( 'Formidable Forms created the controlled entry, but WordPress could not hand the separate SiteAssure verification message to the configured mail system.', 'site-assurance' );
-		} elseif ( 'passed' === $this->cloud_form_test_context['formidable_verification_mail_handoff'] ) {
-			$this->cloud_form_test_context['response_message'] = __( 'Formidable Forms created the controlled entry and WordPress accepted the separate SiteAssure verification message for delivery.', 'site-assurance' );
-		}
 		$this->cloud_form_test_context['response_message'] = $this->append_provider_suppression_message( $this->cloud_form_test_context['response_message'] );
 		if ( $entry_id && ! $this->formidable_cleanup_scheduled ) {
 			$this->formidable_cleanup_scheduled = true;
 			add_action( 'shutdown', array( $this, 'cleanup_formidable_cloud_entry' ), 900 );
 		}
-	}
-
-	/**
-	 * Send one privacy-safe transport probe after a controlled registration form
-	 * creates its temporary entry. Formidable's configured registration and
-	 * post-registration actions remain suppressed; this message verifies the
-	 * site's normal WordPress/SMTP delivery path without creating a user.
-	 */
-	private function send_formidable_verification_mail() {
-		if ( ! $this->is_cloud_formidable_test_running()
-			|| empty( $this->cloud_form_test_context['formidable_registration_actions_suppressed'] )
-			|| empty( $this->cloud_form_test_context['formidable_verification_mail_expected'] )
-			|| ! empty( $this->cloud_form_test_context['formidable_verification_mail_requested'] ) ) {
-			return;
-		}
-
-		$this->cloud_form_test_context['formidable_verification_mail_requested'] = true;
-		$successes_before = absint( $this->cloud_form_test_context['mail_successes'] );
-		$failures_before  = absint( $this->cloud_form_test_context['mail_failures'] );
-		$sent = wp_mail(
-			$this->cloud_form_test_context['inbox_address'],
-			__( 'Formidable registration-form transport verification', 'site-assurance' ),
-			__( "SiteAssure completed a controlled public Formidable Forms submission. The temporary entry will be removed, and user registration plus registration-dependent actions were intentionally suppressed. This separate privacy-safe message verifies the site's WordPress mail transport.", 'site-assurance' ),
-			array( 'Content-Type: text/plain; charset=UTF-8' )
-		);
-
-		if ( false !== $sent ) {
-			if ( absint( $this->cloud_form_test_context['mail_successes'] ) === $successes_before ) {
-				++$this->cloud_form_test_context['mail_successes'];
-				$this->cloud_form_test_context['mail_observed_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' );
-			}
-			$this->cloud_form_test_context['formidable_verification_mail_handoff'] = 'passed';
-			return;
-		}
-
-		if ( absint( $this->cloud_form_test_context['mail_failures'] ) === $failures_before ) {
-			++$this->cloud_form_test_context['mail_failures'];
-			$this->cloud_form_test_context['last_mail_error'] = __( 'WordPress returned false while handing off the separate SiteAssure verification message.', 'site-assurance' );
-			$this->cloud_form_test_context['mail_observed_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' );
-		}
-		$this->cloud_form_test_context['formidable_verification_mail_handoff'] = 'failed';
 	}
 
 	/** Remove the controlled Formidable entry after notifications and actions finish. */
@@ -1728,8 +1747,8 @@ class SiteAssure_Form_Auditor {
 	private function suppress_cloud_wpforms_test_side_effects( $runtime = false ) {
 		$form_id = absint( isset( $this->cloud_form_test_context['form_id'] ) ? $this->cloud_form_test_context['form_id'] : 0 );
 		$hooks = $runtime
-			? array( 'wpforms_process_entry_save', 'wpforms_process_entry_saved', 'wpforms_process_complete' )
-			: array( 'wpforms_process_before', 'wpforms_process', 'wpforms_process_entry_save', 'wpforms_process_entry_saved', 'wpforms_process_complete' );
+			? array( 'wpforms_process_entry_save', 'wpforms_process_entry_saved', 'wpforms_process_complete', 'wpforms_ajax_submit_completed' )
+			: array( 'wpforms_process_before', 'wpforms_process', 'wpforms_process_entry_save', 'wpforms_process_entry_saved', 'wpforms_process_complete', 'wpforms_ajax_submit_completed' );
 		foreach ( $hooks as $hook ) {
 			if ( 'wpforms_process_entry_save' === $hook ) {
 				$this->isolate_wpforms_native_entry_save();
@@ -1739,7 +1758,7 @@ class SiteAssure_Form_Auditor {
 		}
 		if ( $form_id ) {
 			$form_hooks = $runtime
-				? array( 'wpforms_process_complete_' . $form_id )
+				? array( 'wpforms_process_' . $form_id, 'wpforms_process_complete_' . $form_id )
 				: array( 'wpforms_process_before_' . $form_id, 'wpforms_process_' . $form_id, 'wpforms_process_complete_' . $form_id );
 			foreach ( $form_hooks as $hook ) {
 				remove_all_actions( $hook );
@@ -1750,9 +1769,6 @@ class SiteAssure_Form_Auditor {
 			$adapter->register_cloud_test_hooks();
 		}
 		add_filter( 'wpforms_tasks_entry_emails_trigger_send_same_process', '__return_true', PHP_INT_MAX );
-		if ( $runtime && ! empty( $this->cloud_form_test_context['expected_suppressed_actions'] ) ) {
-			$this->record_provider_action_suppression( $this->cloud_form_test_context['expected_suppressed_actions'], 'wpforms_process_complete' );
-		}
 	}
 
 	/** Preserve only the native Pro entry writer, not arbitrary entry-save extensions. */
@@ -1943,8 +1959,7 @@ class SiteAssure_Form_Auditor {
 		$is_email = is_object( $adapter ) && method_exists( $adapter, 'is_email_action' )
 			? $adapter->is_email_action( $action )
 			: in_array( $type, array( 'email', 'email_notification', 'send_email', 'email_confirmation', 'admin_notification', 'user_notification', 'notification_email', 'admin_email', 'user_email' ), true );
-		$should_skip = ! empty( $this->cloud_form_test_context['formidable_registration_actions_suppressed'] ) || ! $is_email;
-		if ( ! $should_skip ) {
+		if ( $is_email ) {
 			return $skip;
 		}
 
@@ -3669,6 +3684,7 @@ class SiteAssure_Form_Auditor {
 				'notification_reason'         => '',
 				'notification_count'          => 0,
 				'cloud_test_run_id'           => '',
+				'cloud_test_validation_only'  => false,
 				'cloud_test_status'           => '',
 				'cloud_submission_status'     => '',
 				'cloud_mail_handoff_status'   => '',
@@ -4476,6 +4492,7 @@ class SiteAssure_Form_Auditor {
 			}
 
 			$runtime['cloud_test_run_id']          = substr( sanitize_text_field( $result['run_id'] ), 0, 190 );
+			$runtime['cloud_test_validation_only']  = 'formidable' === $parsed['provider'] && ! empty( $result['validation_only'] );
 			$runtime['cloud_test_status']          = $this->sanitize_cloud_transaction_value( isset( $result['status'] ) ? $result['status'] : '', array( 'passed', 'failed', 'timed_out' ) );
 			$runtime['cloud_submission_status']    = $this->sanitize_cloud_transaction_value( isset( $result['submission_status'] ) ? $result['submission_status'] : '', array( 'pending', 'passed', 'failed' ) );
 			$runtime['cloud_mail_handoff_status']  = $this->sanitize_cloud_transaction_value( isset( $result['mail_handoff_status'] ) ? $result['mail_handoff_status'] : '', array( 'pending', 'passed', 'failed', 'unknown' ) );
@@ -4509,6 +4526,18 @@ class SiteAssure_Form_Auditor {
 		$confirmation = sanitize_key( isset( $runtime['cloud_confirmation_status'] ) ? $runtime['cloud_confirmation_status'] : '' );
 		$tested_at    = sanitize_text_field( $runtime['cloud_tested_at'] );
 		$pending_retry = 'pending_retry' === $confirmation;
+
+		if ( ! empty( $runtime['cloud_test_validation_only'] ) ) {
+			$passed = 'passed' === $test_status;
+			return array(
+				'available' => 'submission' === $signal,
+				'status'    => 'submission' === $signal ? ( $passed ? 'pass' : 'warning' ) : 'info',
+				'message'   => 'submission' === $signal
+					? ( $passed ? __( 'Formidable accepted the registration fields during the read-only check.', 'site-assurance' ) : __( 'The read-only registration field check needs attention.', 'site-assurance' ) )
+					: __( 'Signup email delivery is checked separately.', 'site-assurance' ),
+				'detail'    => sprintf( /* translators: %s: human-readable cloud test time. */ __( 'Registration field check · %s', 'site-assurance' ), SiteAssure_Utils::format_date( $tested_at ) ),
+			);
+		}
 
 		if ( 'submission' === $signal ) {
 			$outcome = sanitize_key( isset( $runtime['cloud_submission_status'] ) ? $runtime['cloud_submission_status'] : '' );

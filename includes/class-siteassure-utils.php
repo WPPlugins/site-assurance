@@ -233,8 +233,16 @@ class SiteAssure_Utils {
 	 */
 	public static function get_settings() {
 		$saved = get_option( 'siteassure_settings', array() );
+		$settings = wp_parse_args( is_array( $saved ) ? $saved : array(), self::default_settings() );
 
-		return wp_parse_args( is_array( $saved ) ? $saved : array(), self::default_settings() );
+		// Older activations stored this pair even before checkout scheduling was configured.
+		if ( empty( $settings['cloud_woocommerce_schedule_updated_at'] ) && empty( $settings['cloud_woocommerce_enabled'] )
+			&& 'daily' === $settings['cloud_woocommerce_schedule'] && ! empty( $settings['cloud_woocommerce_post_update'] ) ) {
+			$settings['cloud_woocommerce_schedule']    = 'disabled';
+			$settings['cloud_woocommerce_post_update'] = 0;
+		}
+
+		return $settings;
 	}
 
 	/**
@@ -284,8 +292,9 @@ class SiteAssure_Utils {
 			'cloud_woocommerce_enabled' => 0,
 			'cloud_woocommerce_product_id' => 0,
 			'cloud_woocommerce_profiles' => array(),
-			'cloud_woocommerce_schedule' => 'daily',
-			'cloud_woocommerce_post_update' => 1,
+			'cloud_woocommerce_schedule' => 'disabled',
+			'cloud_woocommerce_post_update' => 0,
+			'cloud_woocommerce_schedule_updated_at' => '',
 			'onboarding_completed'      => 0,
 			'onboarding_started_at'     => 0,
 			'onboarding_rerun_active'   => 0,

@@ -772,10 +772,10 @@ class SiteAssure_Admin {
 			$checkout_access_mode = SiteAssure_Utils::woocommerce_checkout_access_mode();
 			$test_user_status       = $this->cloud->get_woocommerce_test_user_status();
 			if ( 'login_required' === $checkout_access_mode ) {
-				$test_user_requested = isset( $_POST['woocommerce_test_customer_enabled'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
-				if ( $test_user_requested ) {
+				$test_user_choice = isset( $_POST['woocommerce_test_customer_enabled'] ) && is_string( $_POST['woocommerce_test_customer_enabled'] ) ? sanitize_key( wp_unslash( $_POST['woocommerce_test_customer_enabled'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The onboarding nonce is verified above.
+				if ( '1' === $test_user_choice && empty( $test_user_status['configured'] ) ) {
 					$test_user_result = $this->cloud->ensure_woocommerce_test_user();
-				} elseif ( ! empty( $test_user_status['configured'] ) ) {
+				} elseif ( '0' === $test_user_choice && ! empty( $test_user_status['configured'] ) ) {
 					$test_user_result = $this->cloud->remove_woocommerce_test_user();
 				} else {
 					$test_user_result = true;
@@ -1338,6 +1338,9 @@ class SiteAssure_Admin {
 				$checkout_states      = array();
 				$checkout_access_mode   = SiteAssure_Utils::woocommerce_checkout_access_mode();
 				$test_user_status       = $this->cloud->get_woocommerce_test_user_status();
+				$can_toggle_test_user   = $test_user_status['configured']
+					? $this->cloud->can_manage_woocommerce_test_user( 'remove', $test_user_status['user_id'] )
+					: ! $test_user_status['has_record'] && $this->cloud->can_manage_woocommerce_test_user( 'create' );
 				$preselected_gateways = array_values( array_filter( array_map( static function ( $gateway ) {
 					return ! empty( $gateway['checked'] ) ? sanitize_key( $gateway['id'] ) : '';
 				}, $gateways ) ) );
@@ -1363,7 +1366,7 @@ class SiteAssure_Admin {
 				}
 			?>
 				<section class="siteassure-onboarding__panel siteassure-card">
-					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="siteassure-onboarding-form" data-siteassure-test-user-configured="<?php echo esc_attr( ! empty( $test_user_status['configured'] ) ? '1' : '0' ); ?>" data-siteassure-test-user-removal-warning="<?php esc_attr_e( 'Remove the Assurance Test User? This permanently deletes the managed WordPress customer and its encrypted cloud credential. This action cannot be undone.', 'site-assurance' ); ?>">
+					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="siteassure-onboarding-form" data-siteassure-test-user-configured="<?php echo esc_attr( $test_user_status['configured'] ? '1' : '0' ); ?>" data-siteassure-test-user-removal-warning="<?php esc_attr_e( 'Remove the Assurance Test User and revoke its saved checkout credentials?', 'site-assurance' ); ?>">
 						<input type="hidden" name="action" value="siteassure_onboarding_save"><input type="hidden" name="onboarding_step" value="woocommerce"><?php wp_nonce_field( 'siteassure_onboarding_save' ); ?>
 						<div class="siteassure-onboarding-commerce-step">
 							<span class="siteassure-eyebrow"><?php esc_html_e( 'WooCommerce · Step 1 of 2', 'site-assurance' ); ?></span>
@@ -1384,7 +1387,14 @@ class SiteAssure_Admin {
 							<?php if ( 'login_required' === $checkout_access_mode ) : ?>
 								<div class="siteassure-inline-notice siteassure-inline-notice--warning siteassure-section-card--spaced">
 									<div><strong><?php esc_html_e( 'Customer login is required for checkout', 'site-assurance' ); ?></strong><p><?php esc_html_e( 'To verify products, the cart, checkout, and payment gateways, SiteAssure can create a least-privilege WooCommerce customer named “Assurance Test User.” Its strong password is encrypted locally and in the cloud, no order is placed, and no administrator access is granted.', 'site-assurance' ); ?></p>
-										<label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Create and use an Assurance Test User', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Turning this option off permanently deletes the managed customer after you confirm the warning.', 'site-assurance' ); ?></small></span><input type="checkbox" name="woocommerce_test_customer_enabled" value="1" data-siteassure-test-user-toggle <?php checked( ! empty( $test_user_status['configured'] ) ); ?>><span class="siteassure-toggle"></span></label>
+										<?php if ( $can_toggle_test_user ) : ?>
+											<input type="hidden" name="woocommerce_test_customer_enabled" value="0">
+											<label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Create and use an Assurance Test User', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Turning this option off removes the managed test customer and revokes its saved checkout credentials.', 'site-assurance' ); ?></small></span><input type="checkbox" name="woocommerce_test_customer_enabled" value="1" data-siteassure-test-user-toggle <?php checked( $test_user_status['configured'] ); ?>><span class="siteassure-toggle"></span></label>
+										<?php elseif ( $test_user_status['has_record'] && ! $test_user_status['configured'] ) : ?>
+											<p><?php esc_html_e( 'Review the saved Assurance Test User on the WooCommerce screen before creating a replacement.', 'site-assurance' ); ?></p>
+										<?php else : ?>
+											<p><?php esc_html_e( 'You can continue with setup. Creating or removing the Assurance Test User requires WordPress user-management permission.', 'site-assurance' ); ?></p>
+										<?php endif; ?>
 									</div>
 								</div>
 							<?php elseif ( 'account_creation_at_checkout' === $checkout_access_mode ) : ?>
@@ -1850,9 +1860,14 @@ class SiteAssure_Admin {
 		$can_configure_cloud_checkout = $this->cloud->is_connected() && ! empty( $features['woocommerce_browser_checks'] );
 
 		if ( $can_configure_cloud_checkout ) {
+			$previous_schedule    = $settings['cloud_woocommerce_schedule'];
+			$previous_post_update = ! empty( $settings['cloud_woocommerce_post_update'] );
 			$schedule = isset( $_POST['cloud_woocommerce_schedule'] ) && is_scalar( $_POST['cloud_woocommerce_schedule'] ) ? sanitize_key( wp_unslash( $_POST['cloud_woocommerce_schedule'] ) ) : 'disabled';
 			$settings['cloud_woocommerce_schedule'] = in_array( $schedule, array( 'disabled', 'daily', 'weekly' ), true ) ? $schedule : 'disabled';
 			$settings['cloud_woocommerce_post_update'] = isset( $_POST['cloud_woocommerce_post_update'] ) && is_scalar( $_POST['cloud_woocommerce_post_update'] ) ? 1 : 0;
+			if ( $previous_schedule !== $settings['cloud_woocommerce_schedule'] || $previous_post_update !== (bool) $settings['cloud_woocommerce_post_update'] ) {
+				$settings['cloud_woocommerce_schedule_updated_at'] = ( new DateTimeImmutable( 'now', new DateTimeZone( 'UTC' ) ) )->format( 'Y-m-d\TH:i:s.v\Z' );
+			}
 			$available_currencies = SiteAssure_Utils::checkout_available_currencies();
 			$available_currency_codes = array_keys( $available_currencies );
 			$store_currency = substr( preg_replace( '/[^A-Z0-9]/', '', strtoupper( (string) get_option( 'woocommerce_currency', '' ) ) ), 0, 8 );
@@ -1949,9 +1964,7 @@ class SiteAssure_Admin {
 			$settings['cloud_woocommerce_profiles'] = $profiles;
 			$settings['cloud_woocommerce_product_id'] = ! empty( $profiles[0]['product_id'] ) ? absint( $profiles[0]['product_id'] ) : 0;
 
-			// The schedule and post-update controls are the source of truth. A
-			// separate enable checkbox allowed a daily or weekly journey to be
-			// saved while the monitor itself remained disabled.
+			// Retain the legacy setting for older plugin versions.
 			$has_cloud_trigger = 'disabled' !== $settings['cloud_woocommerce_schedule'] || ! empty( $settings['cloud_woocommerce_post_update'] );
 			$ready_profiles = array_filter( $profiles, static function( $profile ) {
 				return ! empty( SiteAssure_Utils::woocommerce_checkout_candidates( ! empty( $profile['product_id'] ) ? absint( $profile['product_id'] ) : 0, 1 ) )
@@ -2007,7 +2020,7 @@ class SiteAssure_Admin {
 			$this->set_settings_notice(
 				'success',
 				'remove' === $operation
-					? __( 'The Assurance Test User and its encrypted credentials were removed.', 'site-assurance' )
+					? __( 'The Assurance Test User configuration and its saved checkout credentials were removed.', 'site-assurance' )
 					: ( 'refresh' === $operation
 						? __( 'The Assurance Test User password was rotated and synchronized with the cloud.', 'site-assurance' )
 						: __( 'The Assurance Test User is ready for authenticated cloud checkout journeys.', 'site-assurance' ) )
@@ -2886,22 +2899,34 @@ class SiteAssure_Admin {
 			</section>
 		<?php endif; ?>
 
-		<?php if ( $is_active && ( 'login_required' === $checkout_access_mode || ! empty( $test_user_status['configured'] ) ) ) : ?>
+		<?php if ( $is_active && ( 'login_required' === $checkout_access_mode || $test_user_status['has_record'] ) ) : ?>
 			<section class="siteassure-card siteassure-form-card siteassure-section-card--spaced">
 				<div class="siteassure-form-card__header"><div class="siteassure-form-icon"><?php echo wp_kses( $this->icon( 'profiles', 21 ), SiteAssure_Utils::icon_allowed_html() ); ?></div><div><h2><?php esc_html_e( 'Authenticated checkout test customer', 'site-assurance' ); ?></h2><p><?php esc_html_e( 'Used only when WooCommerce requires visitors to sign in before checkout. The managed account has Customer access, never administrator access, and its password is stored encrypted.', 'site-assurance' ); ?></p></div></div>
-				<?php $test_user_required = 'login_required' === $checkout_access_mode; ?>
-				<div class="siteassure-inline-notice siteassure-inline-notice--<?php echo ! $test_user_required ? 'info' : ( ! empty( $test_user_status['configured'] ) ? 'pass' : 'warning' ); ?>">
-					<?php echo wp_kses( $this->status_icon( ! $test_user_required ? 'info' : ( ! empty( $test_user_status['configured'] ) ? 'pass' : 'warning' ) ), SiteAssure_Utils::icon_allowed_html() ); ?>
-					<div><strong><?php echo esc_html( ! $test_user_required ? __( 'Assurance Test User is not required', 'site-assurance' ) : ( ! empty( $test_user_status['configured'] ) ? __( 'Assurance Test User configured', 'site-assurance' ) : __( 'Customer login is required for checkout', 'site-assurance' ) ) ); ?></strong><p><?php echo esc_html( ! $test_user_required ? __( 'WooCommerce allows the checkout itself to create an account. The cloud journey remains anonymous and will not use this saved customer.', 'site-assurance' ) : ( ! empty( $test_user_status['configured'] ) ? sprintf( /* translators: %s: managed test customer username. */ __( 'Managed username: %s. The password is never displayed in wp-admin.', 'site-assurance' ), $test_user_status['username'] ) : __( 'Create the managed test customer before running the independent checkout journey.', 'site-assurance' ) ) ); ?></p></div>
+				<?php
+				$test_user_required = 'login_required' === $checkout_access_mode;
+				$test_user_blocked  = $test_user_status['has_record'] && ! $test_user_status['configured'];
+				$test_user_notice   = $test_user_blocked ? 'warning' : ( ! $test_user_required ? 'info' : ( $test_user_status['configured'] ? 'pass' : 'warning' ) );
+				?>
+				<div class="siteassure-inline-notice siteassure-inline-notice--<?php echo esc_attr( $test_user_notice ); ?>">
+					<?php echo wp_kses( $this->status_icon( $test_user_notice ), SiteAssure_Utils::icon_allowed_html() ); ?>
+					<?php if ( $test_user_blocked ) : ?>
+						<div><strong><?php esc_html_e( 'Assurance Test User needs attention', 'site-assurance' ); ?></strong><p><?php esc_html_e( 'The saved account is unavailable for checkout tests. Remove its saved configuration before creating a new test customer.', 'site-assurance' ); ?></p></div>
+					<?php else : ?>
+						<div><strong><?php echo esc_html( ! $test_user_required ? __( 'Assurance Test User is not required', 'site-assurance' ) : ( $test_user_status['configured'] ? __( 'Assurance Test User configured', 'site-assurance' ) : __( 'Customer login is required for checkout', 'site-assurance' ) ) ); ?></strong><p><?php echo esc_html( ! $test_user_required ? __( 'WooCommerce allows the checkout itself to create an account. The cloud journey remains anonymous and will not use this saved customer.', 'site-assurance' ) : ( $test_user_status['configured'] ? sprintf( /* translators: %s: managed test customer username. */ __( 'Managed username: %s. The password is never displayed in wp-admin.', 'site-assurance' ), $test_user_status['username'] ) : __( 'Create the managed test customer before running the independent checkout journey.', 'site-assurance' ) ) ); ?></p></div>
+					<?php endif; ?>
 				</div>
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="siteassure-inline-action-form">
 					<input type="hidden" name="action" value="siteassure_manage_woocommerce_test_user">
 					<?php wp_nonce_field( 'siteassure_manage_woocommerce_test_user' ); ?>
-					<?php if ( ! empty( $test_user_status['configured'] ) ) : ?>
-						<?php if ( $test_user_required ) : ?><button type="submit" name="test_user_operation" value="refresh" class="siteassure-button siteassure-button--primary"><?php esc_html_e( 'Refresh Cloud Credentials', 'site-assurance' ); ?></button><?php endif; ?>
-						<button type="submit" name="test_user_operation" value="remove" class="siteassure-button siteassure-button--secondary" data-siteassure-remove-test-user data-confirm-message="<?php esc_attr_e( 'Remove the Assurance Test User? This permanently deletes the managed WordPress customer and its encrypted cloud credential. This action cannot be undone.', 'site-assurance' ); ?>"><?php esc_html_e( 'Remove Assurance Test User', 'site-assurance' ); ?></button>
-					<?php else : ?>
+					<?php if ( $test_user_status['has_record'] ) : ?>
+						<?php if ( $test_user_required && $test_user_status['configured'] && $this->cloud->can_manage_woocommerce_test_user( 'refresh', $test_user_status['user_id'] ) ) : ?><button type="submit" name="test_user_operation" value="refresh" class="siteassure-button siteassure-button--primary"><?php esc_html_e( 'Refresh Cloud Credentials', 'site-assurance' ); ?></button><?php endif; ?>
+						<?php if ( $this->cloud->can_manage_woocommerce_test_user( 'remove', $test_user_status['user_id'] ) ) : ?>
+							<button type="submit" name="test_user_operation" value="remove" class="siteassure-button siteassure-button--secondary" data-siteassure-remove-test-user data-confirm-message="<?php esc_attr_e( 'Remove the Assurance Test User configuration and revoke its saved checkout credentials?', 'site-assurance' ); ?>"><?php echo esc_html( $test_user_blocked ? __( 'Remove Test User Configuration', 'site-assurance' ) : __( 'Remove Assurance Test User', 'site-assurance' ) ); ?></button>
+						<?php endif; ?>
+					<?php elseif ( $this->cloud->can_manage_woocommerce_test_user( 'create' ) ) : ?>
 						<button type="submit" name="test_user_operation" value="create" class="siteassure-button siteassure-button--primary"><?php esc_html_e( 'Create Assurance Test User', 'site-assurance' ); ?></button>
+					<?php else : ?>
+						<p><?php esc_html_e( 'Creating the Assurance Test User requires WordPress permission to create users.', 'site-assurance' ); ?></p>
 					<?php endif; ?>
 				</form>
 			</section>
@@ -2949,7 +2974,7 @@ class SiteAssure_Admin {
 					<div class="siteassure-inline-notice siteassure-inline-notice--warning"><?php echo wp_kses( $this->icon( 'lock', 18 ), SiteAssure_Utils::icon_allowed_html() ); ?><div><strong><?php esc_html_e( 'Available with paid cloud plans', 'site-assurance' ); ?></strong><p><?php esc_html_e( 'The current cloud plan does not include WooCommerce browser checks. The local checkout and gateway baseline remains available.', 'site-assurance' ); ?></p></div></div>
 				<?php else : ?>
 					<div class="siteassure-journey-controls">
-						<div class="siteassure-field"><label for="siteassure-cloud-woocommerce-schedule"><?php esc_html_e( 'Scheduled journey', 'site-assurance' ); ?></label><select id="siteassure-cloud-woocommerce-schedule" name="cloud_woocommerce_schedule"><option value="daily" <?php selected( $settings['cloud_woocommerce_schedule'], 'daily' ); ?>><?php esc_html_e( 'Daily', 'site-assurance' ); ?></option><option value="weekly" <?php selected( $settings['cloud_woocommerce_schedule'], 'weekly' ); ?>><?php esc_html_e( 'Weekly', 'site-assurance' ); ?></option><option value="disabled" <?php selected( $settings['cloud_woocommerce_schedule'], 'disabled' ); ?>><?php esc_html_e( 'Disabled', 'site-assurance' ); ?></option></select><p><?php esc_html_e( 'Cloud-owned scheduling continues even when WordPress cron is delayed.', 'site-assurance' ); ?></p></div>
+						<div class="siteassure-field"><label for="siteassure-cloud-woocommerce-schedule"><?php esc_html_e( 'Scheduled journey', 'site-assurance' ); ?></label><select id="siteassure-cloud-woocommerce-schedule" name="cloud_woocommerce_schedule"><option value="disabled" <?php selected( $settings['cloud_woocommerce_schedule'], 'disabled' ); ?>><?php esc_html_e( 'No recurring schedule', 'site-assurance' ); ?></option><option value="daily" <?php selected( $settings['cloud_woocommerce_schedule'], 'daily' ); ?>><?php esc_html_e( 'Daily', 'site-assurance' ); ?></option><option value="weekly" <?php selected( $settings['cloud_woocommerce_schedule'], 'weekly' ); ?>><?php esc_html_e( 'Weekly', 'site-assurance' ); ?></option></select><p><?php esc_html_e( 'You can run a checkout test manually from the SiteAssure app.', 'site-assurance' ); ?></p></div>
 						<label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'Run after relevant updates', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Run after WooCommerce, an expected gateway plugin, WordPress core, or the active theme is updated.', 'site-assurance' ); ?></small></span><span class="siteassure-switch"><input type="checkbox" name="cloud_woocommerce_post_update" value="1" <?php checked( ! empty( $settings['cloud_woocommerce_post_update'] ) ); ?>><span></span></span></label>
 					</div>
 					<?php if ( ! $cloud_products ) : ?><div class="siteassure-inline-notice siteassure-inline-notice--warning"><?php echo wp_kses( $this->icon( 'warning', 18 ), SiteAssure_Utils::icon_allowed_html() ); ?><div><strong><?php esc_html_e( 'No eligible checkout product found', 'site-assurance' ); ?></strong><p><?php esc_html_e( 'Create or publish a purchasable, in-stock simple product or variable-product variation before enabling the cloud checkout journey.', 'site-assurance' ); ?></p></div></div><?php endif; ?>

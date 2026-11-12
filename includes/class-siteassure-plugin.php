@@ -360,6 +360,11 @@ class SiteAssure_Plugin {
 			wp_schedule_single_event( time() + 30, 'siteassure_upgrade_form_presence' );
 		}
 
+		if ( version_compare( $installed, '0.21.105', '<' ) ) {
+			$this->cloud->schedule_form_monitor_sync();
+			$this->cloud->schedule_remote_monitor_sync();
+		}
+
 		update_option( 'siteassure_version', SITEASSURE_VERSION, false );
 		if ( ! get_option( 'siteassure_activated_at', 0 ) ) {
 			update_option( 'siteassure_activated_at', time(), false );

@@ -255,7 +255,15 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 			}
 			$key  = 'input_' . $field_id;
 			$kind = 'date' === $type ? 'text' : $this->browser_field_kind( $input_type );
-			$fields[] = array( 'name' => $key, 'selector' => '#input_' . $form_id . '_' . $field_id, 'kind' => $kind, 'value' => isset( $prepared_inputs[ $key ] ) ? (string) $prepared_inputs[ $key ] : $this->sample_value( $input_type, '', $field ), 'values' => array(), 'required' => $required );
+			$prepared = array( 'name' => $key, 'selector' => '#input_' . $form_id . '_' . $field_id, 'kind' => $kind, 'value' => isset( $prepared_inputs[ $key ] ) ? (string) $prepared_inputs[ $key ] : $this->sample_value( $input_type, '', $field ), 'values' => array(), 'required' => $required );
+			$mask = $this->field_property( $field, 'inputMask' ) ? trim( (string) $this->field_property( $field, 'inputMaskValue' ) ) : '';
+			if ( 'tel' === $kind && '' === $mask && 'standard' === $this->field_property( $field, 'phoneFormat', 'standard' ) ) {
+				$mask = '(999) 999-9999';
+			}
+			if ( '' !== $mask && strlen( $mask ) <= 240 ) {
+				$prepared['input_mask'] = $mask;
+			}
+			$fields[] = $prepared;
 		}
 		if ( ! $fields ) {
 			return new WP_Error( 'gravity_forms_no_testable_fields', __( 'Gravity Forms did not expose any standard fields that SiteAssure can submit safely.', 'site-assurance' ) );
