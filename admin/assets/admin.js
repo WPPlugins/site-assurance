@@ -857,6 +857,15 @@
     const toggle = document.querySelector('[data-onboarding-auth-toggle]');
     const fields = document.querySelector('[data-onboarding-auth-fields]');
     const authSettings = document.querySelector('[data-onboarding-auth-settings]');
+    const continueButton = document.querySelector('[data-onboarding-access-continue]');
+    const labels = SiteAssureAdmin.onboarding || {};
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 20000);
+    let checking = true;
+
+    continueButton?.form?.addEventListener('submit', (event) => {
+        if (checking) event.preventDefault();
+    });
 
     const updateFields = () => {
         if (!fields || !toggle) return;
@@ -874,19 +883,20 @@
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-        body: body.toString()
+        body: body.toString(),
+        signal: controller.signal
     })
         .then((response) => response.json())
         .then((payload) => {
-            if (!payload?.success) throw new Error(payload?.data?.message || SiteAssureAdmin?.onboarding?.accessError || 'Access check failed.');
+            if (!payload?.success) throw new Error(payload?.data?.message || labels.accessError || 'Access check failed.');
             const state = payload.data || {};
             accessPanel.dataset.status = state.status || 'attention';
             if (title) {
                 title.textContent = state.status === 'protected'
-                    ? 'HTTP authentication detected'
+                    ? labels.accessProtected || 'HTTP authentication detected'
                     : state.status === 'public'
-                        ? 'Public access confirmed'
-                        : 'Frontend access needs review';
+                        ? labels.accessPublic || 'Public access confirmed'
+                        : labels.accessReview || 'Frontend access needs review';
             }
             if (message) message.textContent = state.message || '';
             if (authSettings) authSettings.hidden = state.status === 'public';
@@ -897,11 +907,17 @@
         })
         .catch((error) => {
             accessPanel.dataset.status = 'attention';
-            if (title) title.textContent = 'Frontend access needs review';
-            if (message) message.textContent = error.message || SiteAssureAdmin?.onboarding?.accessError || 'Access check failed.';
+            if (title) title.textContent = labels.accessReview || 'Frontend access needs review';
+            if (message) message.textContent = (error.name !== 'AbortError' && error.message) || labels.accessError || 'Access check failed.';
             if (authSettings) authSettings.hidden = false;
         })
-        .finally(() => spinner?.classList.remove('is-active'));
+        .finally(() => {
+            window.clearTimeout(timeout);
+            spinner?.classList.remove('is-active');
+            accessPanel.setAttribute('aria-busy', 'false');
+            checking = false;
+            if (continueButton) continueButton.disabled = false;
+        });
 })();
 
 
@@ -985,8 +1001,8 @@
     if (!loading) return;
 
     document.querySelectorAll('.siteassure-onboarding form').forEach((form) => {
-        form.addEventListener('submit', () => {
-            if (form.matches('[data-siteassure-cloud-connect]')) return;
+        form.addEventListener('submit', (event) => {
+            if (event.defaultPrevented || form.matches('[data-siteassure-cloud-connect]')) return;
             if (typeof form.checkValidity === 'function' && !form.checkValidity()) return;
             loading.hidden = false;
             const button = form.querySelector('button[type="submit"]');

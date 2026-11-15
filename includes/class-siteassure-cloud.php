@@ -1264,10 +1264,15 @@ class SiteAssure_Cloud {
 		);
 		$daily_metrics = class_exists( 'SiteAssure_Daily_Metrics' ) ? SiteAssure_Daily_Metrics::snapshot() : null;
 		if ( is_array( $daily_metrics ) ) $payload['daily_metrics'] = $daily_metrics;
+		$mail_failure_at = SiteAssure_Utils::mail_failure_timestamp( $this->form_auditor->get_mail_runtime() );
+		if ( $mail_failure_at ) {
+			$payload['wordpress_mail_failure_at'] = $this->iso_now( $mail_failure_at );
+		}
 		$result = $this->signed_post( 'heartbeat', $payload );
 		if ( ! is_wp_error( $result ) ) {
 			$this->update_connection_state( $result );
 			$this->mark_success( 'last_heartbeat_at' );
+			SiteAssure_Utils::recover_mail_from_cloud( $mail_failure_at, $result['wordpress_mail_recovery'] ?? null );
 			if ( ! empty( $result['email_delivery_backup'] ) && is_array( $result['email_delivery_backup'] ) ) {
 				$this->process_email_delivery_backup( $result['email_delivery_backup'] );
 			}
@@ -2288,11 +2293,24 @@ class SiteAssure_Cloud {
 		}
 		$stored['used'] = true;
 		if ( ! set_transient( $key, $stored, 5 * MINUTE_IN_SECONDS ) ) {
+			if ( $claim ) {
+				SiteAssure_Formidable_Registration_Test::release( $claim );
+			}
 			return $denied;
 		}
 
 		$adapter = $this->form_auditor->get_adapter( 'formidable' );
-		$prepared = $adapter ? $adapter->prepare_registration_test( $context['form_id'], $values ) : $denied;
+		list( $attempt, $maspik_exempted ) = $this->form_auditor->run_authorized_formidable_registration_test(
+			$context['form_id'],
+			static function() use ( $adapter, $context, $values, $denied, $claim ) {
+				$prepared = $adapter ? $adapter->prepare_registration_test( $context['form_id'], $values ) : $denied;
+				$result = $claim && is_array( $prepared ) && ! $prepared['errors']
+					? SiteAssure_Formidable_Registration_Test::run( $prepared['values'], $prepared['sensitive_fields'], $prepared['automation_actions'], $context, $claim )
+					: null;
+				return array( $prepared, $result );
+			}
+		);
+		list( $prepared, $result ) = $attempt;
 		$checked = is_array( $prepared );
 		$errors  = $checked ? $prepared['errors'] : array();
 		$passed  = $checked && ! $errors;
@@ -2324,8 +2342,17 @@ class SiteAssure_Cloud {
 				'invalid_field_ids'         => $invalid_fields,
 			),
 		);
-		if ( $passed && $claim ) {
-			$result  = SiteAssure_Formidable_Registration_Test::run( $prepared['values'], $prepared['sensitive_fields'], $prepared['automation_actions'], $context, $claim );
+		if ( $maspik_exempted ) {
+			$payload['evidence']['antispam_bypasses'] = array( array( 'integration' => 'maspik', 'hook' => 'maspik/skip_check', 'observed_at' => $this->iso_now() ) );
+		}
+		if ( ! $checked ) {
+			$error_data = $prepared->get_error_data();
+			$payload['evidence']['registration_validation_diagnostic'] = $error_data['diagnostic'] ?? $prepared->get_error_code();
+		}
+		if ( $claim && ! $result ) {
+			SiteAssure_Formidable_Registration_Test::release( $claim );
+		}
+		if ( $result ) {
 			$sent    = count( array_filter( $result['notifications'], static function( $action ) { return 'handed_off' === $action['status']; } ) );
 			$failed  = count( array_filter( $result['notifications'], static function( $action ) { return 'failed' === $action['status']; } ) );
 			$cleaned = 'deleted' === $result['entry_cleanup'];
@@ -3845,7 +3872,16 @@ class SiteAssure_Cloud {
 				$code .= '_CHECK';
 			}
 			$summary      = SiteAssure_Utils::sanitize_mail_error( trim( (string) ( isset( $check['title'] ) ? $check['title'] : '' ) . ': ' . (string) ( isset( $check['message'] ) ? $check['message'] : '' ), ': ' ) );
-			$details      = isset( $check['details'] ) && is_array( $check['details'] ) ? $this->minimize_scan_evidence( $check['details'] ) : array();
+			$details      = isset( $check['details'] ) && is_array( $check['details'] ) ? $check['details'] : array();
+			$fatal_events = array();
+			if ( 'RECENT_FATAL_ERRORS' === $code && ! empty( $details['events'] ) ) {
+				$fatal_events = $this->fatal_event_evidence( $details['events'] );
+				unset( $details['events'] );
+			}
+			$details = $this->minimize_scan_evidence( $details );
+			if ( $fatal_events ) {
+				$details['events'] = $fatal_events;
+			}
 			$monitor_key  = $category . ':' . sanitize_key( $check['id'] );
 			if ( 'critical_page' === $category && preg_match( '/^critical_page_[0-9]+(?:_security_challenge)?$/', sanitize_key( $check['id'] ) ) ) {
 				$post_id = absint( isset( $details['post_id'] ) ? $details['post_id'] : 0 );
@@ -3867,8 +3903,7 @@ class SiteAssure_Cloud {
 				)
 			);
 			if ( 'RECENT_FATAL_ERRORS' === $code && 1 === count( isset( $details['events'] ) ? (array) $details['events'] : array() ) ) {
-				$fatal_events = (array) $details['events'];
-				$fatal_event  = reset( $fatal_events );
+				$fatal_event  = reset( $details['events'] );
 				$fatal_title = is_array( $fatal_event ) && ! empty( $fatal_event['title'] ) ? SiteAssure_Utils::sanitize_mail_error( $fatal_event['title'] ) : '';
 				if ( $fatal_title ) {
 					$evidence['label'] = $fatal_title;
@@ -3909,6 +3944,35 @@ class SiteAssure_Cloud {
 			$payload['update_context'] = $this->post_update_context();
 		}
 		return $payload;
+	}
+
+	/** Preserve occurrence identity and a diagnostic excerpt without transmitting the stack trace or server path. */
+	private function fatal_event_evidence( $events ) {
+		$result = array();
+		foreach ( (array) $events as $event ) {
+			$context = (array) ( $event['context'] ?? array() );
+			$file = wp_normalize_path( (string) ( $context['file'] ?? '' ) );
+			$file = preg_match( '~(?:^|/)((?:wp-content|wp-includes|wp-admin)/[^\s]+)$~i', $file, $matches ) ? $matches[1] : basename( $file );
+			$message = preg_split( '/\s+Stack trace\s*:/i', (string) ( $event['message'] ?? '' ), 2 )[0];
+			$message = preg_replace( '/\b(?:password|passwd|token|client[_ -]?secret|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|cookie|nonce|authorization|signature)\s*[:=]\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)/i', '[redacted]', $message );
+			$message = preg_replace( '~\b(?:https?|ftp|mysql|postgres(?:ql)?|redis|mongodb(?:\+srv)?):\/\/[^\s<>"\']+~i', '[URL removed]', $message );
+			$message = preg_replace( '/\b(?:\d{1,3}\.){3}\d{1,3}\b/', '[address removed]', $message );
+			$message = preg_replace( '~(?<![\w/])(?:[A-Za-z]:[\\\\/]|/)[^\s<>"\'(),;]+~', '[path removed]', $message );
+			$result[] = array(
+				'id'          => absint( $event['id'] ?? 0 ),
+				'fingerprint' => $event['fingerprint'] ?? '',
+				'created_at'  => $event['created_at'] ?? '',
+				'occurred_at' => $this->mysql_to_iso( $event['created_at'] ?? '' ),
+				'title'       => SiteAssure_Utils::sanitize_monitoring_diagnostic( $event['title'] ?? '' ),
+				'message'     => SiteAssure_Utils::sanitize_monitoring_diagnostic( $message ),
+				'context'     => array(
+					'file'            => preg_match( '~^[\w./-]{1,300}$~', $file ) ? $file : '',
+					'line'            => absint( $context['line'] ?? 0 ),
+					'update_group_id' => sanitize_key( $context['update_group_id'] ?? '' ),
+				),
+			);
+		}
+		return $result;
 	}
 
 	/**

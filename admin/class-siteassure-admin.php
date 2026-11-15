@@ -256,6 +256,9 @@ class SiteAssure_Admin {
 				'onboarding' => array(
 					'accessChecking' => __( 'Checking whether the frontend requires HTTP authentication…', 'site-assurance' ),
 					'accessError'    => __( 'The frontend access check could not be completed.', 'site-assurance' ),
+					'accessProtected' => __( 'HTTP authentication detected', 'site-assurance' ),
+					'accessPublic'    => __( 'Public access confirmed', 'site-assurance' ),
+					'accessReview'    => __( 'Frontend access needs review', 'site-assurance' ),
 				),
 			)
 		);
@@ -984,15 +987,17 @@ class SiteAssure_Admin {
 		}
 
 		$choices = array();
-		$add     = function ( $label, $url, $post_id = 0, $recommended = false ) use ( &$choices, $selected, $preselect_recommendations ) {
+		$woocommerce_active = SiteAssure_Utils::is_woocommerce_active();
+		$checkout_id = $woocommerce_active ? (int) wc_get_page_id( 'checkout' ) : 0;
+		$account_id = $woocommerce_active ? (int) wc_get_page_id( 'myaccount' ) : 0;
+		$add     = function ( $label, $url, $post_id = 0, $recommended = false ) use ( &$choices, $selected, $preselect_recommendations, $checkout_id, $account_id ) {
 			$url = preg_replace( '/#.*$/', '', esc_url_raw( $url ) );
 			if ( ! $url ) {
 				return;
 			}
-			// An empty WooCommerce checkout normally redirects to the cart. Keep it
-			// searchable for deliberately customized stores, but never preselect or
-			// label it as a critical-page recommendation.
-			if ( $recommended && SiteAssure_Utils::is_woocommerce_active() && absint( $post_id ) === absint( wc_get_page_id( 'checkout' ) ) ) {
+			// Checkout normally redirects when the cart is empty. Account pages
+			// often require login. Both can be selected explicitly.
+			if ( $recommended && $post_id > 0 && in_array( (int) $post_id, array( $checkout_id, $account_id ), true ) ) {
 				$recommended = false;
 			}
 			$key = strtolower( untrailingslashit( $url ) );
@@ -1033,7 +1038,7 @@ class SiteAssure_Admin {
 			);
 		}
 
-		if ( SiteAssure_Utils::is_woocommerce_active() ) {
+		if ( $woocommerce_active ) {
 			foreach ( array( 'shop' => __( 'Shop', 'site-assurance' ), 'cart' => __( 'Cart', 'site-assurance' ), 'myaccount' => __( 'My account', 'site-assurance' ) ) as $key => $label ) {
 				$page_id = absint( wc_get_page_id( $key ) );
 				if ( $page_id > 0 ) {
@@ -1060,7 +1065,7 @@ class SiteAssure_Admin {
 		}
 
 		$placeholders = implode( ', ', array_fill( 0, count( $recommended_post_types ), '%s' ) );
-		$terms = array( 'about', 'contact', 'donate', 'join', 'quote', 'book', 'appointment', 'support', 'wholesale', 'b2b', 'register', 'login', 'lead', 'inquiry', 'enquiry' );
+		$terms = array( 'about', 'contact', 'donate', 'join', 'quote', 'book', 'appointment', 'support', 'wholesale', 'b2b', 'lead', 'inquiry', 'enquiry' );
 		$where = array();
 		$args  = array();
 		foreach ( $terms as $term ) {
@@ -1073,7 +1078,12 @@ class SiteAssure_Admin {
 		// Query fragments contain only generated placeholders; each post type, LIKE pattern, and identifier is prepared.
 		$recommended_ids = $wpdb->get_col( $wpdb->prepare( $sql, array_merge( array( $wpdb->posts ), $recommended_post_types, $args ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 		foreach ( (array) $recommended_ids as $page_id ) {
-			$add( get_the_title( $page_id ), get_permalink( $page_id ), $page_id, true );
+			$label = get_the_title( $page_id );
+			$slug = get_post_field( 'post_name', $page_id );
+			if ( preg_match( '/\b(?:log[\s_-]*in|sign[\s_-]*(?:in|up)|register|registration|create[\s_-]+(?:an[\s_-]+)?account|thank[\s_-]*you|order[\s_-]+received)\b/i', str_replace( '_', ' ', $label . ' ' . $slug ) ) ) {
+				continue;
+			}
+			$add( $label, get_permalink( $page_id ), $page_id, true );
 		}
 
 		$event_post_types = array_values(
@@ -1296,14 +1306,14 @@ class SiteAssure_Admin {
 			<?php elseif ( 'access' === $step ) : $access = $this->cloud->get_site_access_status(); ?>
 				<section class="siteassure-onboarding__panel siteassure-card">
 					<span class="siteassure-eyebrow"><?php esc_html_e( 'Step 1', 'site-assurance' ); ?></span><h1><?php esc_html_e( 'Can SiteAssure reach the frontend?', 'site-assurance' ); ?></h1><p><?php esc_html_e( 'SiteAssure first confirms that the public website is reachable. Authentication fields appear only when server-level protection is detected or the access check needs review.', 'site-assurance' ); ?></p>
-					<div class="siteassure-onboarding-access" data-siteassure-onboarding-access><span class="siteassure-spinner is-active"></span><div><strong data-access-title><?php esc_html_e( 'Checking frontend access…', 'site-assurance' ); ?></strong><p data-access-message><?php esc_html_e( 'Testing the homepage without saved credentials.', 'site-assurance' ); ?></p></div></div>
+					<div class="siteassure-onboarding-access" data-siteassure-onboarding-access role="status" aria-busy="true"><span class="siteassure-spinner is-active" aria-hidden="true"></span><div><strong data-access-title><?php esc_html_e( 'Checking frontend access…', 'site-assurance' ); ?></strong><p data-access-message><?php esc_html_e( 'Testing the homepage without saved credentials.', 'site-assurance' ); ?></p></div></div>
 					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="siteassure-onboarding-form">
 						<input type="hidden" name="action" value="siteassure_onboarding_save"><input type="hidden" name="onboarding_step" value="access"><?php wp_nonce_field( 'siteassure_onboarding_save' ); ?>
 						<div class="siteassure-onboarding-auth-settings" data-onboarding-auth-settings <?php echo empty( $access['configured'] ) ? 'hidden' : ''; ?>>
 							<label class="siteassure-toggle-row"><span><strong><?php esc_html_e( 'This site uses HTTP Basic Authentication', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'Use server-level staging credentials, not a WordPress user account.', 'site-assurance' ); ?></small></span><input type="checkbox" name="http_auth_enabled" value="1" <?php checked( ! empty( $access['configured'] ) ); ?> data-onboarding-auth-toggle><span class="siteassure-toggle"></span></label>
 							<div class="siteassure-field-grid" data-onboarding-auth-fields <?php echo empty( $access['configured'] ) ? 'hidden' : ''; ?>><div class="siteassure-field"><label><?php esc_html_e( 'Username', 'site-assurance' ); ?></label><input type="text" name="http_auth_username" value="<?php echo esc_attr( $access['username'] ?? '' ); ?>" autocomplete="username"></div><div class="siteassure-field"><label><?php esc_html_e( 'Password', 'site-assurance' ); ?></label><input type="password" name="http_auth_password" value="" autocomplete="current-password" placeholder="<?php echo ! empty( $access['configured'] ) ? esc_attr__( 'Leave blank to keep saved password', 'site-assurance' ) : ''; ?>"></div></div>
 						</div>
-						<div class="siteassure-onboarding__actions"><span></span><button class="siteassure-button siteassure-button--primary" type="submit"><?php esc_html_e( 'Continue', 'site-assurance' ); ?></button></div>
+						<div class="siteassure-onboarding__actions"><span></span><button class="siteassure-button siteassure-button--primary" type="submit" data-onboarding-access-continue disabled><?php esc_html_e( 'Continue', 'site-assurance' ); ?></button></div>
 					</form>
 				</section>
 			<?php elseif ( 'pages' === $step ) : $choices = $this->onboarding_page_choices(); ?>

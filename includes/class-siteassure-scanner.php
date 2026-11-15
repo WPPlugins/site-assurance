@@ -78,6 +78,7 @@ class SiteAssure_Scanner {
 		$checks = array_merge( $checks, $this->check_protected_capabilities() );
 		$checks = array_merge( $checks, $this->check_critical_pages( $settings['critical_pages'] ) );
 		$checks = array_merge( $checks, $this->check_forms( $source ) );
+		$checks[] = $this->check_wordpress_mail();
 		$checks = array_merge( $checks, $this->check_woocommerce( $settings ) );
 
 		$counts = array(
@@ -418,22 +419,8 @@ class SiteAssure_Scanner {
 	/** Replace only the fatal check; do not run forms, checkout or unrelated detectors. */
 	public function refresh_fatal_assurance() {
 		$previous = $this->logger->get_latest_scan();
-		$scan = is_array( $previous ) ? $previous : array( 'checks' => array() );
-		$scan['checks'] = array_values( array_filter( $scan['checks'], function( $check ) { return 'recent_fatal_errors' !== $check['id']; } ) );
-		foreach ( $scan['checks'] as &$check ) {
-			$check['details']['carried_forward'] = true;
-			$check['details']['original_observed_at'] = $check['details']['original_observed_at'] ?? ( $previous['completed_at'] ?? null );
-		}
-		unset( $check );
-		foreach ( $this->check_recovery_and_errors() as $check ) { if ( 'recent_fatal_errors' === $check['id'] ) { $scan['checks'][] = $check; } }
-		$counts = array( 'pass' => 0, 'warning' => 0, 'critical' => 0, 'info' => 0 );
-		foreach ( $scan['checks'] as $check ) { ++$counts[ $check['status'] ]; }
-		$scan['counts'] = $counts; $scan['score'] = max( 0, 100 - 18 * $counts['critical'] - 7 * $counts['warning'] );
-		$scan['status'] = $counts['critical'] ? 'critical' : ( $counts['warning'] ? 'warning' : 'pass' );
-		$scan['source'] = 'fatal_confirmation'; $scan['scan_version'] = SITEASSURE_VERSION;
-		$scan['started_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' ); $scan['completed_at'] = $scan['started_at'];
-		$scan['scanned_at'] = SiteAssure_Utils::now_mysql(); $scan['duration_ms'] = 0;
-		$scan['id'] = $this->logger->save_scan( $scan, 'fatal_confirmation' );
+		$fresh = array_filter( $this->check_recovery_and_errors(), static function( $check ) { return 'recent_fatal_errors' === $check['id']; } );
+		$scan = $this->save_focused_scan( $previous, array( 'recent_fatal_errors' ), $fresh, 'fatal_confirmation' );
 		$scan['changes'] = $this->record_issue_changes( $previous, $scan, true );
 		do_action( 'siteassure_scan_completed', $scan, 'fatal_confirmation' );
 		return $scan;
@@ -1588,12 +1575,43 @@ class SiteAssure_Scanner {
 			$old = array_values( array_filter( $old, function( $check ) use ( $id ) { return $check['id'] !== $id; } ) );
 			$old[] = array( 'id' => $id, 'category' => 'forms', 'status' => $incident['severity'], 'title' => $incident['title'], 'message' => $incident['summary'], 'details' => isset( $incident['context']['details'] ) ? $incident['context']['details'] : array() );
 		}
-		$scan = $previous;
+		$scan = $this->save_focused_scan( $previous, $ids, $fresh, 'form_presence_retry' );
+		$scan['changes'] = $this->record_issue_changes( array( 'checks' => $old ), array( 'checks' => $fresh, 'source' => 'form_presence_retry' ), true );
+		$this->logger->cleanup();
+		do_action( 'siteassure_scan_completed', $scan, 'form_presence_retry' );
+		return $scan;
+	}
+
+	/** Publish mail recovery without re-running other monitors. */
+	public function refresh_wordpress_mail_assurance() {
+		$previous = $this->logger->get_latest_scan();
+		$fresh = $this->check_wordpress_mail();
+		if ( empty( $previous['checks'] ) || 'pass' !== $fresh['status'] ) {
+			return null;
+		}
+		$old = array_values( array_filter( $previous['checks'], static function( $check ) { return 'wordpress_mail_health' === $check['id']; } ) );
+		if ( 'critical' !== ( $old[0]['status'] ?? '' ) ) {
+			return null;
+		}
+		$source = 'wordpress_mail_recovery';
+		$scan = $this->save_focused_scan( $previous, array( 'wordpress_mail_health' ), array( $fresh ), $source );
+		if ( empty( $scan['id'] ) ) {
+			SiteAssure_Utils::schedule_mail_recovery_check();
+			return null;
+		}
+		$scan['changes'] = $this->record_issue_changes( array( 'checks' => $old ), array( 'checks' => array( $fresh ), 'source' => $source ), true );
+		do_action( 'siteassure_scan_completed', $scan, $source );
+		return $scan;
+	}
+
+	/** Keep prior observations in a focused report for score and incident continuity. */
+	private function save_focused_scan( $previous, $ids, $fresh, $source ) {
+		$scan = is_array( $previous ) ? $previous : array();
 		$scan['checks'] = array();
-		foreach ( $previous['checks'] as $check ) {
+		foreach ( (array) ( $previous['checks'] ?? array() ) as $check ) {
 			if ( in_array( $check['id'], $ids, true ) ) { continue; }
 			$check['details']['carried_forward'] = true;
-			if ( empty( $check['details']['original_observed_at'] ) ) { $check['details']['original_observed_at'] = $previous['completed_at']; }
+			if ( empty( $check['details']['original_observed_at'] ) ) { $check['details']['original_observed_at'] = $previous['completed_at'] ?? null; }
 			$scan['checks'][] = $check;
 		}
 		$scan['checks'] = array_merge( $scan['checks'], $fresh );
@@ -1601,17 +1619,31 @@ class SiteAssure_Scanner {
 		foreach ( $scan['checks'] as $check ) { ++$scan['counts'][ $check['status'] ]; }
 		$scan['score'] = max( 0, 100 - $scan['counts']['critical'] * 18 - $scan['counts']['warning'] * 7 );
 		$scan['status'] = $scan['counts']['critical'] ? 'critical' : ( $scan['counts']['warning'] ? 'warning' : 'pass' );
-		$scan['source'] = 'form_presence_retry';
+		$scan['source'] = $source;
 		$scan['scan_version'] = SITEASSURE_VERSION;
 		$scan['duration_ms'] = 0;
 		$scan['scanned_at'] = SiteAssure_Utils::now_mysql();
 		$scan['started_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' );
 		$scan['completed_at'] = $scan['started_at'];
-		$scan['id'] = $this->logger->save_scan( $scan, 'form_presence_retry' );
-		$scan['changes'] = $this->record_issue_changes( array( 'checks' => $old ), array( 'checks' => $fresh, 'source' => 'form_presence_retry' ), true );
-		$this->logger->cleanup();
-		do_action( 'siteassure_scan_completed', $scan, 'form_presence_retry' );
+		$scan['id'] = $this->logger->save_scan( $scan, $source );
 		return $scan;
+	}
+
+	/** WordPress mail health is sitewide, including sites without a tracked form. */
+	private function check_wordpress_mail() {
+		$runtime = $this->form_auditor->get_mail_runtime();
+		$title = __( 'WordPress mail processing', 'site-assurance' );
+		if ( 'critical' === $runtime['last_status'] ) {
+			$error = $runtime['last_error'] ?: __( 'The latest recorded WordPress mail attempt failed.', 'site-assurance' );
+			return $this->check( 'wordpress_mail_health', 'forms', 'critical', __( 'WordPress mail processing failure', 'site-assurance' ), sprintf( /* translators: %s: WordPress mail error. */ __( '%s Local SiteAssure email alerts may also fail until WordPress mail recovers.', 'site-assurance' ), $error ) );
+		}
+		if ( $runtime['last_success_at'] ) {
+			$message = 'cloud_verified' === $runtime['last_success_source']
+				? __( 'A WordPress email sent after the last recorded failure reached SiteAssure’s verification mailbox.', 'site-assurance' )
+				: __( 'The latest observed WordPress mail attempt was processed without an immediate PHPMailer error.', 'site-assurance' );
+			return $this->check( 'wordpress_mail_health', 'forms', 'pass', $title, $message );
+		}
+		return $this->check( 'wordpress_mail_health', 'forms', 'info', $title, __( 'No WordPress mail handoff has been observed since local mail monitoring began.', 'site-assurance' ) );
 	}
 
 	/**
@@ -1952,16 +1984,6 @@ class SiteAssure_Scanner {
 					$inactive_message,
 					array( 'forms' => $inactive_forms )
 				);
-			}
-
-			$mail_runtime = $this->form_auditor->get_mail_runtime();
-			if ( 'critical' === $mail_runtime['last_status'] ) {
-				$mail_error = $mail_runtime['last_error'] ? $mail_runtime['last_error'] : __( 'The latest recorded WordPress mail attempt failed.', 'site-assurance' );
-				$checks[] = $this->check( 'wordpress_mail_health', 'forms', 'critical', __( 'WordPress mail processing failure', 'site-assurance' ), sprintf( /* translators: %1$s: preceding WordPress mail health message. */ __( '%1$s Local SiteAssure email alerts may also fail until WordPress mail recovers.', 'site-assurance' ), $mail_error ) );
-			} elseif ( $mail_runtime['last_success_at'] ) {
-				$checks[] = $this->check( 'wordpress_mail_health', 'forms', 'pass', __( 'WordPress mail processing', 'site-assurance' ), __( 'The latest observed WordPress mail attempt was processed without an immediate PHPMailer error.', 'site-assurance' ) );
-			} else {
-				$checks[] = $this->check( 'wordpress_mail_health', 'forms', 'info', __( 'WordPress mail processing', 'site-assurance' ), __( 'No WordPress mail handoff has been observed since local mail monitoring began.', 'site-assurance' ) );
 			}
 
 			$previous = get_option( 'siteassure_form_baseline', array() );

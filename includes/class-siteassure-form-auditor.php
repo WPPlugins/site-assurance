@@ -86,6 +86,9 @@ class SiteAssure_Form_Auditor {
 	private $cloud_form_test_context = array();
 	private $gravity_forms_safety;
 
+	/** Scoped to the private, signed Formidable registration test. */
+	private $formidable_registration_test = array();
+
 	/** Whether Formidable entry cleanup has been scheduled for shutdown. */
 	private $formidable_cleanup_scheduled = false;
 
@@ -323,8 +326,15 @@ class SiteAssure_Form_Auditor {
 	public function skip_maspik_for_authorized_formidable_or_divi_test( $skip, $submission = null ) {
 		if ( $skip || ! is_object( $submission ) || ! isset( $submission->source ) ) { return (bool) $skip; }
 		$source = (string) $submission->source;
-		if ( 'formidable' === $source && $this->is_cloud_formidable_test_running() ) {
+		if ( 'formidable' === $source && ( $this->is_cloud_formidable_test_running() || $this->formidable_registration_test ) ) {
 			$posted = isset( $_POST['form_id'] ) && is_scalar( $_POST['form_id'] ) ? siteassure_sanitize_request( wp_unslash( $_POST['form_id'] ), 'integer' ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+			if ( $this->formidable_registration_test ) {
+				$authorized = $posted > 0 && $posted === $this->formidable_registration_test['form_id'];
+				if ( $authorized ) {
+					$this->formidable_registration_test['maspik_exempted'] = true;
+				}
+				return $authorized;
+			}
 			$authorized = $posted > 0 && $posted === absint( $this->cloud_form_test_context['form_id'] );
 		} elseif ( 'divi' === $source && $this->is_cloud_divi_forms_test_running() ) {
 			$expected = (string) $this->cloud_form_test_context['form_id'];
@@ -336,6 +346,21 @@ class SiteAssure_Form_Auditor {
 		}
 		if ( $authorized ) { $this->record_cloud_antispam_bypass( 'maspik', 'maspik/skip_check' ); }
 		return $authorized;
+	}
+
+	/** Isolate the native registration check after the REST handler verifies its one-time token. */
+	public function run_authorized_formidable_registration_test( $form_id, $operation ) {
+		$previous_test = $this->formidable_registration_test;
+		$previous_synthetic = $this->synthetic_test_running;
+		$this->formidable_registration_test = array( 'form_id' => absint( $form_id ), 'maspik_exempted' => false );
+		$this->synthetic_test_running = true;
+		try {
+			$result = $operation();
+			return array( $result, $this->formidable_registration_test['maspik_exempted'] );
+		} finally {
+			$this->formidable_registration_test = $previous_test;
+			$this->synthetic_test_running = $previous_synthetic;
+		}
 	}
 
 	/** Capture only a bounded rule ID, never Maspik field values, IPs, or content. */
@@ -4778,14 +4803,13 @@ class SiteAssure_Form_Auditor {
 		$runtime['last_success_source'] = 'website';
 		$runtime['last_status']         = 'pass';
 		$runtime['last_error']          = '';
-		delete_option( 'siteassure_last_local_alert_attempt' );
-		delete_option( 'siteassure_last_local_alert_suppressed_at' );
-		delete_option( 'siteassure_last_local_alert_source' );
+		SiteAssure_Utils::clear_local_mail_alert_throttle();
 		$runtime['success_count']   = absint( $runtime['success_count'] ) + 1;
 		$this->increment_daily_metric( 'siteassure_mail_daily_counts', 'success' );
 		update_option( 'siteassure_mail_runtime', $runtime, false );
 
 		if ( 'critical' === $previous ) {
+			SiteAssure_Utils::schedule_mail_recovery_check();
 			$this->logger->log_event(
 				'wordpress_mail_recovered',
 				'pass',
@@ -4835,6 +4859,7 @@ class SiteAssure_Form_Auditor {
 		}
 		$runtime = $this->get_mail_runtime();
 		$runtime['last_failure_at']     = SiteAssure_Utils::now_mysql();
+		$runtime['last_failure_timestamp'] = time();
 		$runtime['last_failure_source'] = 'website';
 		$runtime['last_status']         = 'critical';
 		$runtime['last_error']          = $message;

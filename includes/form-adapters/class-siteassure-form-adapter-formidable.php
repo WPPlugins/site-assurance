@@ -648,29 +648,32 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 			'item_meta'  => $item_meta,
 		);
 
-		$blocked = false;
-		$block_write = static function() use ( &$blocked ) {
-			$blocked = true;
+		$blocked_by = '';
+		$diagnostic = 'unexpected_provider_result';
+		$block_write = static function( $operation ) use ( &$blocked_by ) {
+			$blocked_by = $blocked_by ?: $operation;
 			throw new RuntimeException( 'Formidable validation attempted a write or external action.' );
 		};
 		$guard_query = static function( $query ) use ( $block_write ) {
 			if ( ! preg_match( '/^\s*(SELECT|SHOW|DESCRIBE|EXPLAIN)\b/i', $query ) ) {
-				$block_write();
+				$block_write( 'database_write' );
 			}
 			return $query;
 		};
 		$write_hooks = array( 'pre_wp_mail', 'pre_http_request', 'pre_schedule_event', 'pre_user_login', 'frm_pre_create_entry', 'frm_pre_update_entry', 'frm_skip_form_action' );
+		$guards = array();
 		$original_post = $_POST;
 		try {
 			add_filter( 'query', $guard_query, PHP_INT_MAX );
 			foreach ( $write_hooks as $hook ) {
-				add_filter( $hook, $block_write, PHP_INT_MIN );
+				$guards[ $hook ] = static function() use ( $block_write, $hook ) { $block_write( $hook ); };
+				add_filter( $hook, $guards[ $hook ], PHP_INT_MIN );
 			}
 			// Formidable extensions may read posted fields directly. These scoped
 			// values are exposed only during the call to the native validator.
 			$_POST = wp_slash( $values );
 			$errors = FrmEntryValidate::validate( $_POST, array( 'file', 'captcha' ) );
-			if ( ! $blocked && is_array( $errors ) ) {
+			if ( ! $blocked_by && is_array( $errors ) ) {
 				$sensitive_fields = array();
 				foreach ( $fields as $field ) {
 					if ( in_array( sanitize_key( $field['type'] ?? '' ), array( 'password', 'user_id' ), true ) ) {
@@ -686,15 +689,15 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 				);
 			}
 		} catch ( Throwable $error ) {
-			// Return a fixed diagnostic rather than exposing input data or a query.
+			$diagnostic = 'provider_exception';
 		} finally {
 			$_POST = $original_post;
 			remove_filter( 'query', $guard_query, PHP_INT_MAX );
-			foreach ( $write_hooks as $hook ) {
-				remove_filter( $hook, $block_write, PHP_INT_MIN );
+			foreach ( $guards as $hook => $guard ) {
+				remove_filter( $hook, $guard, PHP_INT_MIN );
 			}
 		}
-		return new WP_Error( 'formidable_registration_validation_unavailable', __( 'Formidable could not finish the read-only registration field check.', 'site-assurance' ) );
+		return new WP_Error( 'formidable_registration_validation_unavailable', __( 'Formidable could not finish the read-only registration field check.', 'site-assurance' ), array( 'diagnostic' => $blocked_by ?: $diagnostic ) );
 	}
 
 	/** Normalize one Formidable action into a privacy-safe runtime descriptor. */

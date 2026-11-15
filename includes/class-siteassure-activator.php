@@ -51,6 +51,7 @@ class SiteAssure_Activator {
 	public static function deactivate() {
 		if ( class_exists( 'SiteAssure_Daily_Metrics' ) ) SiteAssure_Daily_Metrics::deactivate();
 		wp_clear_scheduled_hook( 'siteassure_scheduled_scan' );
+		wp_clear_scheduled_hook( 'siteassure_mail_recovery_check' );
 		wp_clear_scheduled_hook( 'siteassure_form_discovery_sweep' );
 		wp_clear_scheduled_hook( 'siteassure_form_discovery_baseline' );
 		wp_clear_scheduled_hook( 'siteassure_form_discovery_notify' );

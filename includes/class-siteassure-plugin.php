@@ -121,6 +121,7 @@ class SiteAssure_Plugin {
 		add_action( 'siteassure_cron_heartbeat', array( $this, 'cron_heartbeat' ) );
 		add_action( 'siteassure_scheduled_scan', array( $this, 'scheduled_scan' ) );
 		add_action( 'siteassure_form_presence_updated', array( $this, 'form_presence_updated' ) );
+		add_action( 'siteassure_mail_recovery_check', array( $this, 'mail_recovery_check' ) );
 		add_action( 'siteassure_targeted_assurance', array( $this, 'targeted_assurance' ) );
 		add_action( 'siteassure_onboarding_initial_scan', array( $this, 'onboarding_initial_scan' ) );
 		add_action( 'save_post', array( $this->scanner, 'observe_critical_page_update' ), 100, 3 );
@@ -453,6 +454,14 @@ class SiteAssure_Plugin {
 		$this->notifier->maybe_send_scan_alert( $scan );
 		if ( ! empty( $scan['changes']['resolved'] ) ) {
 			$this->notifier->send_recovery_alert( $scan['changes']['resolved'], 'form_presence_retry' );
+		}
+	}
+
+	/** Publish the current mail health through the normal scan and incident flow. */
+	public function mail_recovery_check() {
+		$scan = $this->scanner->refresh_wordpress_mail_assurance();
+		if ( ! empty( $scan['changes']['resolved'] ) ) {
+			$this->notifier->send_recovery_alert( $scan['changes']['resolved'], 'wordpress_mail' );
 		}
 	}
 

@@ -951,17 +951,19 @@ class SiteAssure_Utils {
 
 	/** Preserve newer/concurrent page baselines with an atomic WordPress option write. */
 	public static function compare_and_save_content_baselines( $expected, $replacement ) {
-		$name = 'siteassure_critical_page_content_baselines';
+		return self::compare_and_save_option( 'siteassure_critical_page_content_baselines', $expected, $replacement );
+	}
+
+	private static function compare_and_save_option( $name, $expected, $replacement ) {
 		if ( null === $expected ) return add_option( $name, $replacement, '', false );
 		global $wpdb;
 		if ( ! is_object( $wpdb ) ) return false;
 		$changed = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value=%s WHERE option_name=%s AND BINARY option_value=BINARY %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core table name; values are prepared.
 			maybe_serialize( $replacement ), $name, maybe_serialize( $expected ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic compare-and-swap; caches are invalidated below.
-		if ( 1 !== $changed ) return false;
 		wp_cache_delete( $name, 'options' );
 		wp_cache_delete( 'alloptions', 'options' );
 		wp_cache_delete( 'notoptions', 'options' );
-		return true;
+		return 1 === $changed;
 	}
 
 	/**
@@ -1223,23 +1225,71 @@ class SiteAssure_Utils {
 				'failure_count'       => 0,
 			)
 		);
+		$was_failing = 'critical' === $runtime['last_status'];
 
 		if ( $sent ) {
 			$runtime['last_success_at']     = self::now_mysql();
 			$runtime['last_success_source'] = sanitize_key( $source );
 			$runtime['last_status']         = 'pass';
 			$runtime['last_error']          = '';
-			delete_option( 'siteassure_last_local_alert_attempt' );
-			delete_option( 'siteassure_last_local_alert_suppressed_at' );
-			delete_option( 'siteassure_last_local_alert_source' );
+			self::clear_local_mail_alert_throttle();
 		} else {
 			$runtime['last_failure_at']     = self::now_mysql();
+			$runtime['last_failure_timestamp'] = time();
 			$runtime['last_failure_source'] = sanitize_key( $source );
 			$runtime['last_status']         = 'critical';
 			$runtime['last_error']          = $error ? self::sanitize_mail_error( $error ) : __( 'WordPress could not hand the message to its configured mail transport.', 'site-assurance' );
 		}
 
 		update_option( 'siteassure_mail_runtime', $runtime, false );
+		if ( $sent && $was_failing ) {
+			self::schedule_mail_recovery_check();
+		}
+	}
+
+	/** Return the last failure time in UTC, including runtime saved before UTC timestamps were recorded. */
+	public static function mail_failure_timestamp( $runtime ) {
+		if ( ! is_array( $runtime ) || 'critical' !== ( $runtime['last_status'] ?? '' ) ) {
+			return 0;
+		}
+		return (int) ( $runtime['last_failure_timestamp'] ?? ( empty( $runtime['last_failure_at'] ) ? 0 : get_gmt_from_date( $runtime['last_failure_at'], 'U' ) ) );
+	}
+
+	/** Recover only the failure covered by this authenticated, independently received message. */
+	public static function recover_mail_from_cloud( $failure_at, $proof ) {
+		if ( ! $failure_at || ! is_array( $proof ) || ! is_string( $proof['attempted_at'] ?? null ) || ! is_string( $proof['received_at'] ?? null ) ) {
+			return;
+		}
+		$attempted_at = strtotime( $proof['attempted_at'] );
+		$received_at = strtotime( $proof['received_at'] );
+		if ( false === $attempted_at || false === $received_at || $attempted_at <= $failure_at || $received_at < $attempted_at || $received_at > time() + 300 ) {
+			return;
+		}
+		$runtime = get_option( 'siteassure_mail_runtime', array() );
+		if ( self::mail_failure_timestamp( $runtime ) !== $failure_at ) {
+			return;
+		}
+		$next = $runtime;
+		$next['last_success_at'] = wp_date( 'Y-m-d H:i:s', $attempted_at );
+		$next['last_success_source'] = 'cloud_verified';
+		$next['last_status'] = 'pass';
+		$next['last_error'] = '';
+		if ( self::compare_and_save_option( 'siteassure_mail_runtime', $runtime, $next ) ) {
+			self::clear_local_mail_alert_throttle();
+			self::schedule_mail_recovery_check();
+		}
+	}
+
+	public static function clear_local_mail_alert_throttle() {
+		delete_option( 'siteassure_last_local_alert_attempt' );
+		delete_option( 'siteassure_last_local_alert_suppressed_at' );
+		delete_option( 'siteassure_last_local_alert_source' );
+	}
+
+	public static function schedule_mail_recovery_check() {
+		if ( self::is_onboarding_complete() && ! wp_next_scheduled( 'siteassure_mail_recovery_check' ) ) {
+			wp_schedule_single_event( time() + 5, 'siteassure_mail_recovery_check' );
+		}
 	}
 
 	/**
