@@ -64,7 +64,7 @@ class SiteAssure_Support_Diagnostics {
 						$item['details'][ $key ] = array();
 						foreach ( array_slice( (array) ( $details[ $key ] ?? array() ), 0, 50 ) as $detail ) {
 							if ( ! is_array( $detail ) ) continue;
-							$safe = self::pick( $detail, array( 'id', 'key', 'name', 'title', 'provider', 'status', 'scope', 'configured', 'label', 'message', 'error_code', 'failure_kind' ) );
+								$safe = self::pick( $detail, array( 'id', 'key', 'name', 'title', 'provider', 'status', 'scope', 'configured', 'label', 'message', 'error_code', 'failure_kind', 'http_status', 'retry_at', 'retry_exhausted', 'cloud_observed_at' ) );
 							if ( isset( $detail['url'] ) ) $safe['url'] = self::url( $detail['url'] );
 							$item['details'][ $key ][] = $safe;
 						}
@@ -148,6 +148,33 @@ class SiteAssure_Support_Diagnostics {
 			'baseline' => self::pick( $state, array( 'baseline_version', 'initialized', 'baseline_requested_at', 'baseline_completed_at' ) ),
 			'seen_location_alias_count' => count( (array) ( $state['seen'] ?? array() ) ), 'known_form_count' => count( (array) ( $state['known_forms'] ?? array() ) ), 'verified_page_count' => count( (array) ( $state['pages'] ?? array() ) ),
 			'history' => array(), 'last_report' => array(), 'outbox' => array() );
+		$targets = $scan['targets'] ?? $scan['completed_url_checks'] ?? null;
+		$limit = SiteAssure_Form_Auditor::FRONTEND_FORM_DIAGNOSTIC_URL_LIMIT;
+		$result['url_checks_available'] = is_array( $targets );
+		$result['url_checks_truncated'] = max( count( (array) $targets ), absint( $scan['total'] ?? 0 ) ) > $limit;
+		$result['url_checks'] = array();
+		foreach ( array_slice( (array) $targets, 0, $limit ) as $index => $target ) {
+			$check = $target['url_check'] ?? array();
+			$default_status = $index < absint( $scan['offset'] ?? 0 ) ? 'processed_before_diagnostics' : 'queued';
+			$row = array(
+				'page_id' => absint( $target['id'] ?? 0 ),
+				'requested_url' => self::url( $target['url'] ?? '' ),
+				'source' => sanitize_key( $target['reason'] ?? '' ),
+				'status' => sanitize_key( $check['status'] ?? $default_status ),
+			) + self::pick( $check, array( 'checked_at', 'http_status', 'error_code', 'error_message' ) );
+			if ( ! empty( $check['final_url'] ) ) {
+				$row['final_url'] = self::url( $check['final_url'] );
+			}
+			if ( isset( $check['forms'] ) ) {
+				$row['forms'] = array_values( array_filter( array_slice( (array) $check['forms'], 0, 100 ), static function ( $key ) {
+					return is_string( $key ) && preg_match( '/^[a-z0-9_-]+:[a-z0-9_-]{1,100}$/D', $key );
+				} ) );
+			}
+			foreach ( array_slice( (array) ( $check['redirects'] ?? array() ), 0, 3 ) as $redirect ) {
+				$row['redirects'][] = array( 'url' => self::url( $redirect['url'] ?? '' ), 'status' => absint( $redirect['status'] ?? 0 ) );
+			}
+			$result['url_checks'][] = $row;
+		}
 		foreach ( array_slice( (array) ( $state['history'] ?? array() ), -20 ) as $h ) $result['history'][] = self::pick( $h, array( 'completed_at', 'baseline', 'failures', 'placements', 'notified', 'quiet_rediscoveries', 'verified_pages' ) );
 		$report = (array) ( $state['last_report'] ?? $state['notice'] ?? array() );
 		$result['last_report'] = self::pick( $report, array( 'event_id', 'detected_at', 'total_placements', 'plugin_version' ) );

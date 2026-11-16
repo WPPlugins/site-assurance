@@ -2284,7 +2284,9 @@ class SiteAssure_Cloud {
 			return $denied;
 		}
 		$claim = false;
-		if ( ! empty( $stored['formidable_registration_submission'] ) && 'standard' === $context['scenario']
+		$adapter = $this->form_auditor->get_adapter( 'formidable' );
+		$storage_disabled = $adapter && ! $adapter->entry_storage_enabled( $context['form_id'] );
+		if ( ! $storage_disabled && ! empty( $stored['formidable_registration_submission'] ) && 'standard' === $context['scenario']
 			&& SiteAssure_Formidable_Registration_Test::available() ) {
 			$claim = SiteAssure_Formidable_Registration_Test::reserve( $context, $token );
 			if ( ! $claim ) {
@@ -2299,7 +2301,6 @@ class SiteAssure_Cloud {
 			return $denied;
 		}
 
-		$adapter = $this->form_auditor->get_adapter( 'formidable' );
 		list( $attempt, $maspik_exempted ) = $this->form_auditor->run_authorized_formidable_registration_test(
 			$context['form_id'],
 			static function() use ( $adapter, $context, $values, $denied, $claim ) {
@@ -2342,6 +2343,12 @@ class SiteAssure_Cloud {
 				'invalid_field_ids'         => $invalid_fields,
 			),
 		);
+		if ( $storage_disabled ) {
+			$payload['evidence']['entry_cleanup_reason'] = 'storage_disabled';
+			if ( $passed ) {
+				$payload['response_message'] = __( 'Formidable accepted the registration fields. Entry storage is disabled, so SiteAssure ran the read-only field check.', 'site-assurance' );
+			}
+		}
 		if ( $maspik_exempted ) {
 			$payload['evidence']['antispam_bypasses'] = array( array( 'integration' => 'maspik', 'hook' => 'maspik/skip_check', 'observed_at' => $this->iso_now() ) );
 		}

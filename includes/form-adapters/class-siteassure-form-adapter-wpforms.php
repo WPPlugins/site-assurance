@@ -327,10 +327,6 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 		$confirmation = $this->transaction_confirmation( $settings );
 		$workflow     = $this->transaction_workflow( $data );
 		$provider_actions = isset( $compatible['suppressed_actions'] ) && is_array( $compatible['suppressed_actions'] ) ? $compatible['suppressed_actions'] : array();
-		$plugin_file  = defined( 'WPFORMS_PLUGIN_FILE' ) ? plugin_basename( WPFORMS_PLUGIN_FILE ) : '';
-		$is_lite      = false !== strpos( $plugin_file, 'wpforms-lite/' );
-		$storage_disabled = ! empty( $settings['disable_entries'] ) || ! empty( $settings['disable_entry_storage'] );
-
 		return array(
 			'provider'                  => 'wpforms',
 			'form_url'                  => $form_url,
@@ -341,7 +337,7 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 			'ajax_enabled'              => ! empty( $settings['ajax_submit'] ),
 			'ajax_url'                  => esc_url_raw( admin_url( 'admin-ajax.php' ) ),
 			'render_proof_supported'    => true,
-			'entry_storage_expected'    => ! $is_lite && ! $storage_disabled,
+			'entry_storage_expected'    => self::entry_storage_enabled( $settings ),
 			'confirmation_type'         => $confirmation['type'],
 			'confirmation_url'          => $confirmation['url'],
 			'fields'                     => $fields,
@@ -362,6 +358,13 @@ class SiteAssure_Form_Adapter_WPForms extends SiteAssure_Form_Adapter_Abstract {
 			),
 			'antispam'                  => $this->manager->get_transaction_antispam_profile( 'wpforms', $form_id, $data ),
 		);
+	}
+
+	/** Match the entry setting used by WPForms when processing this form. */
+	public static function entry_storage_enabled( $settings ) {
+		$plugin_file = defined( 'WPFORMS_PLUGIN_FILE' ) ? plugin_basename( WPFORMS_PLUGIN_FILE ) : '';
+		return false === strpos( $plugin_file, 'wpforms-lite/' )
+			&& empty( $settings['disable_entries'] ) && empty( $settings['disable_entry_storage'] );
 	}
 
 	/** Determine whether a WPForms form can be tested without risky side effects. */

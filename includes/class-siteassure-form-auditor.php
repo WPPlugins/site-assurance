@@ -20,10 +20,12 @@ class SiteAssure_Form_Auditor {
 	 *
 	 * Increment this only when supported provider markup or extraction rules change.
 	 */
-	const FRONTEND_FORM_EXTRACTOR_VERSION = 4;
+	const FRONTEND_FORM_EXTRACTOR_VERSION = 5;
 
 	/** Final-URL attribution and navigation-priority cache format. */
 	const FRONTEND_FORM_DISCOVERY_VERSION = 1;
+
+	const FRONTEND_FORM_DIAGNOSTIC_URL_LIMIT = 1000;
 
 	/**
 	 * Logger.
@@ -162,6 +164,9 @@ class SiteAssure_Form_Auditor {
 	 * @var array|null
 	 */
 	private $frontend_placement_map = null;
+
+	/** Provider form identifiers already resolved during this request. */
+	private $discovery_form_ids = array();
 
 	/**
 	 * Constructor.
@@ -455,6 +460,8 @@ class SiteAssure_Form_Auditor {
 		if ( ! $this->authorize_cloud_form_test( $context, 'gravity_forms' ) ) {
 			return false;
 		}
+		// Gravity Forms saves its native entry before notifications and retention rules.
+		$this->cloud_form_test_context['entry_storage_expected'] = true;
 		$this->suppress_cloud_gravity_forms_test_side_effects();
 		return true;
 	}
@@ -464,6 +471,12 @@ class SiteAssure_Form_Auditor {
 	public function authorize_cloud_formidable_test( $context ) {
 		if ( ! $this->authorize_cloud_form_test( $context, 'formidable_forms' ) ) {
 			return false;
+		}
+		$adapter = $this->get_adapter( 'formidable' );
+		$expected = $adapter ? $adapter->entry_storage_enabled( $this->cloud_form_test_context['form_id'] ) : true;
+		$this->cloud_form_test_context['entry_storage_expected'] = $expected;
+		if ( ! $expected ) {
+			$this->cloud_form_test_context['entry_cleanup_reason'] = 'storage_disabled';
 		}
 		$this->suppress_cloud_formidable_test_side_effects();
 		return true;
@@ -708,6 +721,7 @@ class SiteAssure_Form_Auditor {
 				'last_mail_error'                  => wp_html_excerpt( sanitize_text_field( $context['last_mail_error'] ), 500, '…' ),
 				'external_integrations_suppressed' => $external_integrations_suppressed,
 				'scenario'                         => sanitize_key( isset( $context['scenario'] ) ? $context['scenario'] : 'standard' ),
+				'entry_storage_expected'           => $context['entry_storage_expected'] ?? null,
 				'entry_created'                    => ! empty( $context['entry_created'] ),
 				'entry_cleanup'                    => sanitize_key( isset( $context['entry_cleanup'] ) ? $context['entry_cleanup'] : 'not_applicable' ),
 				'entry_cleanup_reason'             => sanitize_key( isset( $context['entry_cleanup_reason'] ) ? $context['entry_cleanup_reason'] : 'not_reported' ),
@@ -1046,7 +1060,13 @@ class SiteAssure_Form_Auditor {
 			|| 'antispam_blocked' === $this->cloud_form_test_context['response_code'] ) {
 			return;
 		}
-		$this->remember_wpforms_test_entry( $entry_id );
+		$settings = isset( $form_data['settings'] ) ? (array) $form_data['settings'] : array();
+		$this->cloud_form_test_context['entry_storage_expected'] = SiteAssure_Form_Adapter_WPForms::entry_storage_enabled( $settings );
+		if ( $this->cloud_form_test_context['entry_storage_expected'] ) {
+			$this->remember_wpforms_test_entry( $entry_id );
+		} elseif ( empty( $this->cloud_form_test_context['entry_id'] ) ) {
+			$this->cloud_form_test_context['entry_cleanup_reason'] = 'storage_disabled';
+		}
 		$this->cloud_form_test_context['wpforms_completion_source'] = $source;
 		$this->cloud_form_test_context['submission_status'] = 'passed';
 		$this->cloud_form_test_context['response_code']      = $this->cloud_form_test_context['mail_failures'] > 0 ? 'mail_failed' : 'submitted';
@@ -1066,7 +1086,6 @@ class SiteAssure_Form_Auditor {
 			$this->cloud_form_test_context['upload_processed_field_count'] = count( $uploads );
 		}
 
-		$settings      = isset( $form_data['settings'] ) && is_array( $form_data['settings'] ) ? $form_data['settings'] : array();
 		$confirmations = isset( $settings['confirmations'] ) && is_array( $settings['confirmations'] ) ? $settings['confirmations'] : array();
 		foreach ( $confirmations as $confirmation ) {
 			if ( ! is_array( $confirmation ) ) {
@@ -1136,6 +1155,12 @@ class SiteAssure_Form_Auditor {
 		// No user role, capability filter, or global permission is changed.
 		$args = array( 'cap' => false );
 		$entry = $entries->get( $entry_id, $args );
+		if ( null === $entry && false === ( $this->cloud_form_test_context['entry_storage_expected'] ?? null ) ) {
+			$this->cloud_form_test_context['entry_created'] = false;
+			$this->cloud_form_test_context['entry_cleanup'] = 'not_applicable';
+			$this->cloud_form_test_context['entry_cleanup_reason'] = 'storage_disabled';
+			return;
+		}
 		if ( ! is_object( $entry ) || ! isset( $entry->entry_id, $entry->form_id ) || absint( $entry->entry_id ) !== $entry_id || absint( $entry->form_id ) !== $form_id ) {
 			$this->cloud_form_test_context['entry_cleanup_reason'] = 'entry_identity_mismatch';
 			return;
@@ -1188,14 +1213,39 @@ class SiteAssure_Form_Auditor {
 			: __( 'Gravity Forms created the controlled entry and processed the submission.', 'site-assurance' );
 		$this->cloud_form_test_context['entry_id']      = $entry_id;
 		$this->cloud_form_test_context['entry_created'] = $entry_id > 0;
-		$this->cloud_form_test_context['entry_cleanup'] = $entry_id > 0 ? 'retained' : 'not_applicable';
-		if ( $entry_id > 0 && is_callable( array( 'GFAPI', 'delete_entry' ) ) ) {
-			try {
-				$deleted = GFAPI::delete_entry( $entry_id );
-				$this->cloud_form_test_context['entry_cleanup'] = is_wp_error( $deleted ) || false === $deleted ? 'failed' : 'deleted';
-			} catch ( Throwable $exception ) {
-				$this->cloud_form_test_context['entry_cleanup'] = 'failed';
+		if ( ! $entry_id ) {
+			return;
+		}
+		$this->cloud_form_test_context['entry_cleanup'] = 'failed';
+		$this->cloud_form_test_context['entry_cleanup_reason'] = 'service_unavailable';
+		if ( ! is_callable( array( 'GFAPI', 'get_entry' ) ) || ! is_callable( array( 'GFAPI', 'delete_entry' ) ) ) {
+			return;
+		}
+		try {
+			$saved = GFAPI::get_entry( $entry_id );
+			if ( is_wp_error( $saved ) ) {
+				if ( 'not_found' === $saved->get_error_code() ) {
+					$this->cloud_form_test_context['entry_cleanup'] = 'deleted';
+					$this->cloud_form_test_context['entry_cleanup_reason'] = 'already_deleted';
+				} else {
+					$this->cloud_form_test_context['entry_cleanup_reason'] = 'entry_lookup_failed';
+				}
+				return;
 			}
+			if ( absint( $saved['id'] ?? 0 ) !== $entry_id || absint( $saved['form_id'] ?? 0 ) !== $form_id ) {
+				$this->cloud_form_test_context['entry_cleanup_reason'] = 'entry_identity_mismatch';
+				return;
+			}
+			$deleted = GFAPI::delete_entry( $entry_id );
+			$remaining = GFAPI::get_entry( $entry_id );
+			if ( is_wp_error( $remaining ) && 'not_found' === $remaining->get_error_code() ) {
+				$this->cloud_form_test_context['entry_cleanup'] = 'deleted';
+				$this->cloud_form_test_context['entry_cleanup_reason'] = 'verified_deleted';
+			} else {
+				$this->cloud_form_test_context['entry_cleanup_reason'] = is_wp_error( $deleted ) || false === $deleted ? 'native_delete_rejected' : 'entry_removal_unverified';
+			}
+		} catch ( Throwable $exception ) {
+			$this->cloud_form_test_context['entry_cleanup_reason'] = 'native_api_exception';
 		}
 	}
 
@@ -1218,10 +1268,15 @@ class SiteAssure_Form_Auditor {
 	/** Mark Formidable processing for the authorized transaction. */
 	public function record_formidable_cloud_processing_started( $form_id ) {
 		if ( ! $this->is_cloud_formidable_test_running() || absint( $form_id ) !== absint( $this->cloud_form_test_context['form_id'] ) ) {
-			return;
+			return '';
 		}
 		$this->cloud_form_test_context['response_code']    = 'processing';
 		$this->cloud_form_test_context['response_message'] = __( 'Formidable Forms started processing the controlled submission.', 'site-assurance' );
+		// Assign a key in the signed request before Formidable creates a row. A
+		// provider callback ID alone can also refer to a transient entry.
+		$entry_key = 'siteassure-' . substr( hash( 'sha256', $this->cloud_form_test_context['run_id'] ), 0, 32 );
+		$this->cloud_form_test_context['formidable_entry_key'] = $entry_key;
+		return $entry_key;
 	}
 
 	/** Record and remove the controlled Formidable entry after actions finish. */
@@ -1233,14 +1288,12 @@ class SiteAssure_Form_Auditor {
 		$this->cloud_form_test_context['submission_status'] = 'passed';
 		$this->cloud_form_test_context['response_code']      = $this->cloud_form_test_context['mail_failures'] > 0 ? 'mail_failed' : 'submitted';
 		$this->cloud_form_test_context['response_message']   = $this->cloud_form_test_context['mail_failures'] > 0
-			? __( 'Formidable Forms created the entry, but WordPress reported a notification processing failure.', 'site-assurance' )
-			: __( 'Formidable Forms created the controlled entry and completed submission processing.', 'site-assurance' );
-		$this->cloud_form_test_context['entry_id']      = $entry_id;
-		$this->cloud_form_test_context['entry_created'] = $entry_id > 0;
-		$this->cloud_form_test_context['entry_cleanup'] = $entry_id > 0 ? 'retained' : 'not_applicable';
+			? __( 'Formidable Forms processed the submission, but WordPress reported a notification failure.', 'site-assurance' )
+			: __( 'Formidable Forms completed the controlled submission.', 'site-assurance' );
+		$this->cloud_form_test_context['entry_id'] = $entry_id;
 		$this->cloud_form_test_context['provider_result_observed_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' );
 		$this->cloud_form_test_context['response_message'] = $this->append_provider_suppression_message( $this->cloud_form_test_context['response_message'] );
-		if ( $entry_id && ! $this->formidable_cleanup_scheduled ) {
+		if ( ! empty( $this->cloud_form_test_context['formidable_entry_key'] ) && ! $this->formidable_cleanup_scheduled ) {
 			$this->formidable_cleanup_scheduled = true;
 			add_action( 'shutdown', array( $this, 'cleanup_formidable_cloud_entry' ), 900 );
 		}
@@ -1248,19 +1301,47 @@ class SiteAssure_Form_Auditor {
 
 	/** Remove the controlled Formidable entry after notifications and actions finish. */
 	public function cleanup_formidable_cloud_entry() {
+		global $wpdb;
 		if ( ! $this->is_cloud_formidable_test_running() ) {
 			return;
 		}
-		$entry_id = absint( isset( $this->cloud_form_test_context['entry_id'] ) ? $this->cloud_form_test_context['entry_id'] : 0 );
-		if ( ! $entry_id || ! class_exists( 'FrmEntry' ) || ! is_callable( array( 'FrmEntry', 'destroy' ) ) ) {
-			$this->cloud_form_test_context['entry_cleanup'] = $entry_id ? 'failed' : 'not_applicable';
+		$context = &$this->cloud_form_test_context;
+		$key = $context['formidable_entry_key'] ?? '';
+		if ( ! $key || ! is_callable( array( 'FrmEntry', 'getOne' ) ) ) {
+			$context['entry_cleanup_reason'] = 'service_unavailable';
 			return;
 		}
 		try {
+			$entry = FrmEntry::getOne( $key, true );
+			if ( ! empty( $wpdb->last_error ) ) {
+				$context['entry_cleanup_reason'] = 'entry_lookup_failed';
+				return;
+			}
+			if ( ! $entry ) {
+				$context['entry_cleanup_reason'] = $context['entry_storage_expected'] ? 'entry_not_found' : 'storage_disabled';
+				return;
+			}
+			$context['entry_cleanup'] = 'failed';
+			$entry_id = absint( $entry->id ?? 0 );
+			if ( ! $entry_id || ( $entry->item_key ?? '' ) !== $key || absint( $entry->form_id ?? 0 ) !== absint( $context['form_id'] ) ) {
+				$context['entry_cleanup_reason'] = 'entry_identity_mismatch';
+				return;
+			}
+			$context['entry_created'] = true;
+			if ( $entry_id !== $context['entry_id'] || ! is_callable( array( 'FrmEntry', 'destroy' ) ) ) {
+				$context['entry_cleanup_reason'] = $entry_id !== $context['entry_id'] ? 'entry_identity_mismatch' : 'service_unavailable';
+				return;
+			}
 			$deleted = FrmEntry::destroy( $entry_id );
-			$this->cloud_form_test_context['entry_cleanup'] = false === $deleted ? 'failed' : 'deleted';
+			$remaining = FrmEntry::getOne( $entry_id, true );
+			if ( ! $remaining && empty( $wpdb->last_error ) ) {
+				$context['entry_cleanup'] = 'deleted';
+				$context['entry_cleanup_reason'] = 'verified_deleted';
+			} else {
+				$context['entry_cleanup_reason'] = false === $deleted ? 'native_delete_rejected' : 'entry_removal_unverified';
+			}
 		} catch ( Throwable $exception ) {
-			$this->cloud_form_test_context['entry_cleanup'] = 'failed';
+			$context['entry_cleanup_reason'] = 'native_api_exception';
 		}
 	}
 
@@ -3815,7 +3896,8 @@ class SiteAssure_Form_Auditor {
 			}
 			++$summary['tracked'];
 			$form_key     = ! empty( $form['key'] ) ? $form['key'] : $this->form_key( isset( $form['provider'] ) ? $form['provider'] : 'cf7', isset( $form['id'] ) ? $form['id'] : 0 );
-			$runtime      = isset( $form['runtime'] ) && is_array( $form['runtime'] ) ? $form['runtime'] : $this->get_form_runtime( $form_key );
+			// A focused retry can update runtime after the adapter cached its inventory.
+			$runtime      = $this->get_form_runtime( $form_key );
 			$capabilities = isset( $form['capabilities'] ) && is_array( $form['capabilities'] ) ? $form['capabilities'] : array();
 			$form_reference = array(
 				'key'      => sanitize_text_field( $form_key ),
@@ -3859,6 +3941,7 @@ class SiteAssure_Form_Auditor {
 					'message' => isset( $runtime['presence_message'] ) ? $runtime['presence_message'] : '',
 					'failure_kind' => isset( $runtime['presence_failure_kind'] ) ? $runtime['presence_failure_kind'] : '',
 					'failure_since' => absint( isset( $runtime['presence_failure_since'] ) ? $runtime['presence_failure_since'] : 0 ),
+					'http_status' => absint( $runtime['presence_http_status'] ?? 0 ),
 					'error_code' => isset( $runtime['presence_error_code'] ) ? $runtime['presence_error_code'] : '',
 					'error_message' => isset( $runtime['presence_error_message'] ) ? $runtime['presence_error_message'] : '',
 					'cloud_visibility_passed' => ! empty( $runtime['presence_cloud_authority'] ),
@@ -3870,12 +3953,6 @@ class SiteAssure_Form_Auditor {
 				if ( ! empty( $runtime['presence_failure_kind'] ) ) {
 					$summary['presence_request_forms'][] = $presence_reference;
 					if ( 'warning' === $presence_status ) { ++$summary['presence_connectivity_warning']; }
-					++$summary['presence_unknown'];
-				} else {
-					$this->increment_summary_status( $summary, 'presence', $presence_status );
-					if ( in_array( $presence_status, array( 'warning', 'critical' ), true ) ) {
-						$summary['presence_attention_forms'][] = $presence_reference;
-					}
 				}
 				if ( ! empty( $runtime['presence_local_access_blocked'] ) && ! empty( $runtime['presence_cloud_authority'] ) ) {
 					++$summary['presence_local_blocked'];
@@ -3885,6 +3962,13 @@ class SiteAssure_Form_Auditor {
 						'url'   => esc_url_raw( isset( $runtime['presence_url'] ) ? $runtime['presence_url'] : '' ),
 						'http'  => absint( isset( $runtime['presence_http_status'] ) ? $runtime['presence_http_status'] : 0 ),
 					);
+				} elseif ( ! empty( $runtime['presence_failure_kind'] ) ) {
+					++$summary['presence_unknown'];
+				} else {
+					$this->increment_summary_status( $summary, 'presence', $presence_status );
+					if ( in_array( $presence_status, array( 'warning', 'critical' ), true ) ) {
+						$summary['presence_attention_forms'][] = $presence_reference;
+					}
 				}
 			}
 
@@ -4273,14 +4357,41 @@ class SiteAssure_Form_Auditor {
 		if ( isset( $this->presence_response_cache[ $url ] ) ) {
 			return $this->presence_response_cache[ $url ];
 		}
-		$response = wp_safe_remote_get(
-			add_query_arg( '_siteassure_form_presence', wp_generate_password( 8, false, false ), $url ),
-			array(
-				'timeout'     => 10,
-				'redirection' => 5,
-				'user-agent'  => SiteAssure_Utils::monitoring_user_agent(),
-				'headers'     => array( 'Cache-Control' => 'no-cache, no-store, max-age=0', 'Pragma' => 'no-cache' ),
-			)
+		// A scan or another form on this page may have already hit the same rate limit.
+		$cooldown_key = 'siteassure_form_rate_limit_' . md5( $url );
+		$retry_at     = (int) get_transient( $cooldown_key );
+		$now          = time();
+		$deferred     = $retry_at > $now;
+		if ( ! $deferred ) {
+			$response = wp_safe_remote_get(
+				add_query_arg( '_siteassure_form_presence', wp_generate_password( 8, false, false ), $url ),
+				array(
+					'timeout'     => 10,
+					'redirection' => 5,
+					'user-agent'  => SiteAssure_Utils::monitoring_user_agent(),
+					'headers'     => array( 'Cache-Control' => 'no-cache, no-store, max-age=0', 'Pragma' => 'no-cache' ),
+				)
+			);
+			if ( 429 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+				$this->presence_response_cache[ $url ] = $response;
+				return $response;
+			}
+			$now          = time();
+			$retry_after = wp_remote_retrieve_header( $response, 'retry-after' );
+			$retry_after = is_string( $retry_after ) ? trim( $retry_after ) : '';
+			$server_retry = 0;
+			if ( preg_match( '/^\d{1,10}$/D', $retry_after ) ) {
+				$server_retry = $now + min( (int) $retry_after, PHP_INT_MAX - $now );
+			} elseif ( preg_match( '/^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/D', $retry_after ) ) {
+				$server_retry = (int) strtotime( $retry_after );
+			}
+			$retry_at = max( $retry_at, $server_retry > $now ? $server_retry : $now + 15 * MINUTE_IN_SECONDS );
+			set_transient( $cooldown_key, $retry_at, $retry_at - $now );
+		}
+		$response = new WP_Error(
+			'siteassure_presence_rate_limited',
+			__( 'The detected form page returned HTTP 429.', 'site-assurance' ),
+			array( 'retry_after_at' => $retry_at, 'deferred' => $deferred )
 		);
 		$this->presence_response_cache[ $url ] = $response;
 		return $response;
@@ -4289,6 +4400,20 @@ class SiteAssure_Form_Auditor {
 	/** Classify a failed request without claiming that the form was absent. */
 	public function presence_request_failure( $url, $error, $http = 0 ) {
 		$message = is_wp_error( $error ) ? $error->get_error_message() : (string) $error;
+		if ( is_wp_error( $error ) && 'siteassure_presence_rate_limited' === $error->get_error_code() ) {
+			$wait = (array) $error->get_error_data();
+			return array(
+				'status'         => 'info',
+				'url'            => esc_url_raw( $url ),
+				'http'           => 429,
+				'failure_kind'   => 'rate_limit',
+				'error_code'     => 'http_response',
+				'error_message'  => $message,
+				'message'        => __( 'WordPress was rate-limited while checking the form page. SiteAssure will wait before retrying.', 'site-assurance' ),
+				'retry_after_at' => absint( $wait['retry_after_at'] ?? 0 ),
+				'deferred'       => ! empty( $wait['deferred'] ),
+			);
+		}
 		$kind = preg_match( '/cURL error 6\b|could not resolve|name resolution/i', $message ) ? 'dns'
 			: ( preg_match( '/cURL error 28\b|timed? out|timeout/i', $message ) ? 'timeout' : 'request' );
 		return array(
@@ -4318,7 +4443,7 @@ class SiteAssure_Form_Auditor {
 		$runtime['presence_error_message'] = isset( $presence['error_message'] ) ? $presence['error_message'] : '';
 		if ( $runtime['presence_failure_kind'] && $url && $form_key ) {
 			if ( empty( $runtime['presence_retry_token'] ) || $old_url !== $url
-				|| ( ! $this->presence_retry_running && ! empty( $runtime['presence_retry_exhausted'] ) ) ) {
+				|| ( ! $this->presence_retry_running && empty( $presence['deferred'] ) && ! empty( $runtime['presence_retry_exhausted'] ) ) ) {
 				$this->cancel_presence_retry( $form_key, $runtime );
 				$runtime['presence_retry_token'] = wp_generate_password( 20, false, false );
 				$runtime['presence_retry_started_at'] = time();
@@ -4333,10 +4458,10 @@ class SiteAssure_Form_Auditor {
 				$runtime['presence_message'] = sprintf( /* translators: %s: request error. */ __( 'Frontend presence remains unverified after three recovery attempts: %s. The form has not been confirmed missing.', 'site-assurance' ), $runtime['presence_error_message'] );
 			} else {
 				$delays = array( 60, 300, 900 );
-				$runtime['presence_retry_at'] = max( time() + 1, absint( $runtime['presence_retry_started_at'] ) + $delays[ $attempt ] );
+				$runtime['presence_retry_at'] = max( time() + 1, absint( $runtime['presence_retry_started_at'] ) + $delays[ $attempt ], absint( $presence['retry_after_at'] ?? 0 ) );
 				$this->schedule_presence_retry( $form_key, $runtime );
 			}
-			$component = $this->matching_cloud_presence( $form_key, $url, absint( $runtime['presence_failure_since'] ) );
+			$component = $this->matching_cloud_presence( $form_key, $runtime );
 			if ( $component ) {
 				$runtime = $this->apply_cloud_presence( $runtime, $component );
 			}
@@ -4354,9 +4479,15 @@ class SiteAssure_Form_Auditor {
 
 	private function schedule_presence_retry( $key, $runtime ) {
 		if ( empty( $runtime['presence_retry_at'] ) || empty( $runtime['presence_retry_token'] ) || ! empty( $runtime['presence_retry_exhausted'] ) ) { return; }
-		$args = array( $key, $runtime['presence_retry_token'] );
-		if ( ! wp_next_scheduled( 'siteassure_retry_form_presence', $args ) ) {
-			wp_schedule_single_event( max( time() + 1, absint( $runtime['presence_retry_at'] ) ), 'siteassure_retry_form_presence', $args );
+		$args      = array( $key, $runtime['presence_retry_token'] );
+		$retry_at  = absint( $runtime['presence_retry_at'] );
+		$scheduled = wp_next_scheduled( 'siteassure_retry_form_presence', $args );
+		if ( $scheduled && $scheduled < $retry_at ) {
+			wp_clear_scheduled_hook( 'siteassure_retry_form_presence', $args );
+			$scheduled = false;
+		}
+		if ( ! $scheduled ) {
+			wp_schedule_single_event( max( time() + 1, $retry_at ), 'siteassure_retry_form_presence', $args );
 		}
 	}
 
@@ -4421,7 +4552,9 @@ class SiteAssure_Form_Auditor {
 					$this->save_form_runtime( $form_key, $current );
 					return;
 				}
-				$current['presence_retry_attempt'] = absint( $current['presence_retry_attempt'] ) + 1;
+				if ( empty( $presence['deferred'] ) ) {
+					$current['presence_retry_attempt'] = absint( $current['presence_retry_attempt'] ) + 1;
+				}
 				$this->save_form_runtime( $form_key, $this->merge_presence_result( $form_key, $current, $presence ) );
 				$this->cf7_forms_cache = null;
 				do_action( 'siteassure_form_presence_updated' );
@@ -4433,18 +4566,27 @@ class SiteAssure_Form_Auditor {
 		$this->save_form_runtime( $form_key, $runtime );
 	}
 
-	/** Matching recent browser evidence must be newer than the failed check. */
-	private function matching_cloud_presence( $key, $url, $since, $score = null ) {
+	/** Use recent evidence for this exact form and page. */
+	private function matching_cloud_presence( $key, $runtime, $score = null ) {
+		$rate_limited = 429 === absint( $runtime['presence_http_status'] ?? 0 );
+		if ( ( $rate_limited || null === $score ) && ( ! $this->cloud || ! $this->cloud->is_reporting_active() ) ) { return null; }
 		if ( null === $score ) {
-			if ( ! $this->cloud || ! $this->cloud->is_reporting_active() ) { return null; }
 			$score = $this->cloud->get_monitoring_score();
 		}
-		$monitor_key = 'form-visibility:' . sanitize_key( str_replace( ':', '-', $key ) ) . ':' . substr( sha1( strtolower( $url ) ), 0, 12 );
+		// A 429 describes the local request. The current cloud result can cover
+		// that gap for one visibility interval, even if the cloud checked first.
+		$since   = $rate_limited ? 0 : absint( $runtime['presence_failure_since'] ?? 0 );
+		$max_age = 4 * HOUR_IN_SECONDS;
+		if ( $rate_limited ) {
+			$interval = $this->cloud->limit_value( 'form_visibility_interval_minutes', 360 );
+			$max_age  = max( 5, $interval ) * MINUTE_IN_SECONDS;
+		}
+		$monitor_key = 'form-visibility:' . sanitize_key( str_replace( ':', '-', $key ) ) . ':' . substr( sha1( strtolower( $runtime['presence_url'] ) ), 0, 12 );
 		foreach ( isset( $score['component_results'] ) ? (array) $score['component_results'] : array() as $component ) {
 			$at = ! empty( $component['observed_at'] ) ? strtotime( $component['observed_at'] ) : 0;
 			if ( isset( $component['monitor_key'], $component['status'] ) && $monitor_key === $component['monitor_key']
 				&& in_array( $component['status'], array( 'passed', 'slow' ), true ) && $at > $since
-				&& $at >= time() - 4 * HOUR_IN_SECONDS && $at <= time() + 60 ) { return $component; }
+				&& $at >= time() - $max_age && $at <= time() + 60 ) { return $component; }
 		}
 		return null;
 	}
@@ -4454,7 +4596,7 @@ class SiteAssure_Form_Auditor {
 		$runtime['presence_local_access_blocked'] = true;
 		$runtime['presence_cloud_authority'] = true;
 		$runtime['presence_cloud_observed_at'] = $component['observed_at'];
-		$runtime['presence_message'] = sprintf( /* translators: %s: local request error. */ __( 'Local verification could not complete (%s). A newer matching cloud browser check confirmed that the form is visible.', 'site-assurance' ), $runtime['presence_error_message'] );
+		$runtime['presence_message'] = sprintf( /* translators: %s: local request error. */ __( 'Local verification could not complete (%s). A recent cloud check confirmed visibility on this form page.', 'site-assurance' ), rtrim( $runtime['presence_error_message'], '.' ) );
 		return $runtime;
 	}
 
@@ -4465,7 +4607,7 @@ class SiteAssure_Form_Auditor {
 			if ( ! is_array( $runtime ) || empty( $runtime['presence_failure_kind'] ) || empty( $runtime['presence_url'] ) ) { continue; }
 			$parsed = $this->parse_form_key( $key );
 			if ( ! $this->is_form_tracked( $parsed['provider'], $parsed['id'] ) ) { continue; }
-			$component = $this->matching_cloud_presence( $parsed['key'], $runtime['presence_url'], absint( $runtime['presence_failure_since'] ), $score );
+			$component = $this->matching_cloud_presence( $parsed['key'], $runtime, $score );
 			if ( ! $component ) {
 				if ( empty( $runtime['presence_cloud_authority'] ) ) { continue; }
 				// A failed or stale cloud observation no longer confirms visibility.
@@ -4663,7 +4805,7 @@ class SiteAssure_Form_Auditor {
 			$presence = $this->presence_request_failure( $runtime['presence_url'], new WP_Error( 'http_request_failed', $runtime['presence_message'] ) );
 			$runtime = $this->merge_presence_result( $parsed['key'], $runtime, $presence );
 			$runtime['presence_failure_since'] = absint( $since );
-			$component = $this->matching_cloud_presence( $parsed['key'], $runtime['presence_url'], $runtime['presence_failure_since'] );
+			$component = $this->matching_cloud_presence( $parsed['key'], $runtime );
 			if ( $component ) { $runtime = $this->apply_cloud_presence( $runtime, $component ); }
 			$this->save_form_runtime( $parsed['key'], $runtime );
 			$changed = true;
@@ -5494,21 +5636,7 @@ class SiteAssure_Form_Auditor {
 			);
 		}
 
-		$cache_key = esc_url_raw( $url );
-		if ( isset( $this->presence_response_cache[ $cache_key ] ) ) {
-			$response = $this->presence_response_cache[ $cache_key ];
-		} else {
-			$response = wp_safe_remote_get(
-				add_query_arg( '_siteassure_form_presence', wp_generate_password( 8, false, false ), $url ),
-				array(
-					'timeout'     => 10,
-					'redirection' => 5,
-					'user-agent'  => SiteAssure_Utils::monitoring_user_agent(),
-					'headers'     => array( 'Cache-Control' => 'no-cache, no-store, max-age=0', 'Pragma' => 'no-cache' ),
-				)
-			);
-			$this->presence_response_cache[ $cache_key ] = $response;
-		}
+		$response = $this->get_presence_response( $url );
 		if ( is_wp_error( $response ) ) {
 			return $this->presence_request_failure( $url, $response );
 		}
@@ -6701,7 +6829,7 @@ class SiteAssure_Form_Auditor {
 		$found    = array();
 
 		foreach ( $keys as $identifier ) {
-			$key = strtolower( trim( (string) $identifier ) );
+			$key = $this->resolve_discovery_form_id( $provider, $identifier );
 			if ( '' === $key || empty( $map[ $provider ][ $key ] ) ) {
 				continue;
 			}
@@ -6836,11 +6964,13 @@ class SiteAssure_Form_Auditor {
 				$has_cache  = true;
 			}
 		}
-		$map = $has_cache ? $cached_map : array();
-
 		if ( is_array( $state ) && ! empty( $state['complete'] ) && ! $has_cache ) {
 			$state = array();
 		}
+
+		$map = $has_cache ? $cached_map : array();
+		$count_map = is_array( $state['map'] ?? null ) ? $state['map'] : $map;
+		$found = $this->count_frontend_form_placements( $this->normalize_frontend_placement_map( $count_map ) );
 
 		if ( ! is_array( $state ) || empty( $state ) ) {
 			$completed_at = $has_cache ? absint( get_option( 'siteassure_form_frontend_discovery_completed_at_v5', 0 ) ) : 0;
@@ -6849,7 +6979,7 @@ class SiteAssure_Form_Auditor {
 				'processed'    => 0,
 				'total'        => 0,
 				'percent'      => $has_cache ? 100 : 0,
-				'found'        => $this->count_frontend_form_placements( $map ),
+				'found'        => $found,
 				'completed_at' => $completed_at,
 				'started_at' => 0,
 				'incremental' => false,
@@ -6869,7 +6999,7 @@ class SiteAssure_Form_Auditor {
 			'processed'    => $processed,
 			'total'        => $total,
 			'percent'      => $total ? min( 100, (int) floor( ( $processed / $total ) * 100 ) ) : ( 'complete' === $status ? 100 : 0 ),
-			'found'        => isset( $state['found'] ) ? absint( $state['found'] ) : $this->count_frontend_form_placements( isset( $state['map'] ) && is_array( $state['map'] ) ? $state['map'] : $map ),
+			'found'        => $found,
 			'completed_at' => absint( $state['completed_at'] ?? 0 ),
 			'started_at' => absint( $state['started_at'] ?? 0 ),
 			'incremental' => ! empty( $state['incremental'] ),
@@ -7208,7 +7338,9 @@ class SiteAssure_Form_Auditor {
 				}
 			}
 		}
-		return array( 'url' => $this->frontend_discovery_url( $http->url ?? '' ), 'redirects' => $redirects,
+		$observed_url = SiteAssure_Utils::sanitize_monitor_url( $http->url ?? '' );
+		return array( 'url' => $this->frontend_discovery_url( $observed_url ), 'redirects' => $redirects,
+			'observed_url' => preg_replace( '/[?#].*$/', '', $observed_url ),
 			'verified' => ! empty( $http->url ) );
 	}
 
@@ -7254,13 +7386,42 @@ class SiteAssure_Form_Auditor {
 		return array_values( $links );
 	}
 
-	/** Promote rendered navigation while keeping completed and critical targets. */
-	private function prioritize_frontend_navigation( $targets, $offset, $links, $mode ) {
+	/** Follow navigation from the homepage and the pages it links to. */
+	private function prioritize_frontend_navigation( $targets, $offset, $links, $mode, $follow_linked_navigation ) {
 		$completed = array_slice( $targets, 0, $offset );
 		$remaining = array_slice( $targets, $offset );
 		$seen = array();
 		foreach ( $completed as $target ) {
 			$seen[ strtolower( untrailingslashit( $target['url'] ) ) ] = true;
+		}
+		$pending = array();
+		foreach ( $remaining as $index => $target ) {
+			$pending[ strtolower( untrailingslashit( $target['url'] ) ) ] = $index;
+		}
+		$navigation = array();
+		foreach ( (array) $links as $url ) {
+			$key = strtolower( untrailingslashit( $url ) );
+			if ( isset( $seen[ $key ] ) ) {
+				continue;
+			}
+			if ( isset( $pending[ $key ] ) ) {
+				if ( ! $follow_linked_navigation ) {
+					continue;
+				}
+				$index = $pending[ $key ];
+				$remaining[ $index ]['scan_navigation'] = true;
+				$target = $remaining[ $index ];
+				$target['reason'] = 'navigation';
+			} else {
+				$target = $this->frontend_discovery_target( $url );
+			}
+			if ( $target ) {
+				$target['scan_navigation'] = $follow_linked_navigation;
+				$navigation[] = $target;
+			}
+		}
+		if ( ! $navigation ) {
+			return $targets;
 		}
 		$critical = array();
 		$menus = array();
@@ -7272,13 +7433,6 @@ class SiteAssure_Form_Auditor {
 				$menus[] = $target;
 			} else {
 				$others[] = $target;
-			}
-		}
-		$navigation = array();
-		foreach ( (array) $links as $url ) {
-			$target = $this->frontend_discovery_target( $url );
-			if ( $target ) {
-				$navigation[] = $target;
 			}
 		}
 		$ordered = $completed;
@@ -7390,10 +7544,18 @@ class SiteAssure_Form_Auditor {
 			unset( $forms );
 		};
 
-		$observe = static function ( $found, $url, $target ) use ( &$state ) {
+		$observe = function ( $found, $url, $target ) use ( &$state ) {
 			$keys = array();
 			foreach ( (array) $found as $provider => $identifiers ) foreach ( (array) $identifiers as $identifier ) $keys[] = sanitize_key( $provider ) . ':' . strtolower( (string) $identifier );
-			$state['observations'][ SiteAssure_Form_Discovery::page_key( $url ) ] = array( 'forms' => array_values( array_unique( $keys ) ), 'checked_at' => time(), 'generation' => self::FRONTEND_FORM_EXTRACTOR_VERSION . ':' . self::FRONTEND_FORM_DISCOVERY_VERSION, 'modified' => (string) ( $target['modified'] ?? '' ) );
+			$keys = array_values( array_unique( $keys ) );
+			$form_keys = array_values( array_unique( array_filter( array_map( array( $this, 'resolve_discovered_form_key' ), $keys ) ) ) );
+			$state['observations'][ SiteAssure_Form_Discovery::page_key( $url ) ] = array( 'forms' => $form_keys, 'checked_at' => time(), 'generation' => self::FRONTEND_FORM_EXTRACTOR_VERSION . ':' . self::FRONTEND_FORM_DISCOVERY_VERSION, 'modified' => (string) ( $target['modified'] ?? '' ) );
+			return $keys;
+		};
+		$record_url_check = static function ( $status, $details = array() ) use ( &$targets, &$offset ) {
+			if ( $offset <= self::FRONTEND_FORM_DIAGNOSTIC_URL_LIMIT ) {
+				$targets[ $offset - 1 ]['url_check'] = array( 'status' => $status ) + $details + array( 'checked_at' => time() );
+			}
 		};
 
 		while ( $offset < count( $targets ) && $handled < absint( $batch_size ) && ( microtime( true ) - $started ) < absint( $time_limit ) ) {
@@ -7402,22 +7564,27 @@ class SiteAssure_Form_Auditor {
 			$handled++;
 			$url = isset( $target['url'] ) ? esc_url_raw( $target['url'] ) : '';
 			if ( ! $url ) {
+				$record_url_check( 'skipped', array( 'error_code' => 'missing_url' ) );
 				continue;
 			}
 			$target_post = ! empty( $target['id'] ) ? get_post( absint( $target['id'] ) ) : null;
 			if ( ! empty( $target['id'] ) && ( ! $target_post || 'publish' !== $target_post->post_status || ! empty( $target_post->post_password ) ) ) {
 				$remove_url( $target, $url );
+				$record_url_check( 'skipped', array( 'error_code' => 'not_public' ) );
 				continue;
 			}
 
 			$cache_key    = md5( strtolower( untrailingslashit( $url ) ) );
 			$cached_entry = isset( $url_cache[ $cache_key ] ) && is_array( $url_cache[ $cache_key ] ) ? $url_cache[ $cache_key ] : array();
+			$is_homepage = 'homepage' === ( $target['reason'] ?? '' );
+			$scan_navigation = $is_homepage || ! empty( $target['scan_navigation'] );
 			$cache_fresh  = 'smart' === ( $state['mode'] ?? 'smart' )
 				&& ! empty( $cached_entry['checked_at'] )
 				&& absint( $cached_entry['checked_at'] ) > time() - 7 * DAY_IN_SECONDS
 				&& (string) ( $cached_entry['modified'] ?? '' ) === (string) ( $target['modified'] ?? '' )
 				&& self::FRONTEND_FORM_EXTRACTOR_VERSION === absint( $cached_entry['extractor_version'] ?? 0 )
 				&& self::FRONTEND_FORM_DISCOVERY_VERSION === absint( $cached_entry['discovery_version'] ?? 0 )
+				&& ( ! $scan_navigation || ! empty( $cached_entry['navigation_scanned'] ) )
 				&& ! empty( $cached_entry['final_url'] ) && isset( $cached_entry['final_target'] )
 				&& isset( $cached_entry['found'] ) && is_array( $cached_entry['found'] );
 			$cached_target = $cache_fresh ? $this->frontend_discovery_target( $cached_entry['final_url'], $cached_entry['final_target']['title'] ?? '' ) : array();
@@ -7427,9 +7594,15 @@ class SiteAssure_Form_Auditor {
 				$remove_url( $target, $url, 'content_edit' === ( $target['reason'] ?? '' ) );
 				$remove_url( $cached_target, $cached_entry['final_url'], false );
 				$merge_found( $cached_entry['found'], $cached_target, $cached_entry['final_url'] );
-				$observe( $cached_entry['found'], $cached_entry['final_url'], $cached_target );
-				if ( 'homepage' === ( $target['reason'] ?? '' ) ) {
-					$targets = $this->prioritize_frontend_navigation( $targets, $offset, $cached_entry['navigation'] ?? array(), $state['mode'] ?? 'smart' );
+				$record_url_check( 'cached', array(
+					'checked_at' => absint( $cached_entry['checked_at'] ),
+					'http_status' => $cached_entry['http_status'] ?? null,
+					'final_url' => $cached_entry['final_url'],
+					'redirects' => $cached_entry['redirects'] ?? array(),
+					'forms' => $observe( $cached_entry['found'], $cached_entry['final_url'], $cached_target ),
+				) );
+				if ( $scan_navigation && ! empty( $cached_entry['navigation'] ) ) {
+					$targets = $this->prioritize_frontend_navigation( $targets, $offset, $cached_entry['navigation'], $state['mode'] ?? 'smart', $is_homepage );
 				}
 				continue;
 			}
@@ -7450,20 +7623,31 @@ class SiteAssure_Form_Auditor {
 			if ( is_wp_error( $response ) ) {
 				$state['failures']   = absint( $state['failures'] ?? 0 ) + 1;
 				$state['last_error'] = __( 'Some frontend URLs could not be checked. Discovery continued and they can be retried later.', 'site-assurance' );
+				$record_url_check( 'request_error', array(
+					'error_code' => sanitize_key( (string) $response->get_error_code() ),
+					'error_message' => SiteAssure_Utils::sanitize_monitoring_diagnostic( $response->get_error_message() ),
+				) );
 				continue;
 			}
 
 			$code = absint( wp_remote_retrieve_response_code( $response ) );
+			$location = $this->frontend_discovery_response_location( $response );
+			$http_details = array(
+				'http_status' => $code,
+				'final_url' => $location['observed_url'] ?? '',
+				'redirects' => $location['redirects'],
+			);
 			if ( $code < 200 || $code >= 300 ) {
 				$state['failures']   = absint( $state['failures'] ?? 0 ) + 1;
 				$state['last_error'] = __( 'Some frontend URLs returned an error response. Discovery continued and they can be retried later.', 'site-assurance' );
+				$record_url_check( 'http_error', $http_details );
 				continue;
 			}
 
-			$location = $this->frontend_discovery_response_location( $response );
 			if ( empty( $location['verified'] ) ) {
 				$state['failures'] = absint( $state['failures'] ?? 0 ) + 1;
 				$state['last_error'] = __( 'Some frontend response URLs could not be verified. Existing locations were kept for a later retry.', 'site-assurance' );
+				$record_url_check( 'unverified_response_url', $http_details );
 				continue;
 			}
 			$final_url = $location['url'];
@@ -7474,25 +7658,28 @@ class SiteAssure_Form_Auditor {
 				$state['failures'] = absint( $state['failures'] ?? 0 ) + 1;
 				$state['last_error'] = __( 'Some frontend responses did not have a verified public URL on this website. Their forms were not recorded against the requested page.', 'site-assurance' );
 				unset( $url_cache[ $cache_key ] );
+				$record_url_check( 'unverified_destination', $http_details );
 				continue;
 			}
 			$body = (string) wp_remote_retrieve_body( $response );
 			$found = $this->extract_supported_form_identifiers( $body );
 			$remove_url( $final_target, $final_url, false );
 			$merge_found( $found, $final_target, $final_url );
-			$observe( $found, $final_url, $final_target );
-			$navigation = 'homepage' === ( $target['reason'] ?? '' ) ? $this->frontend_discovery_navigation( $body, $final_url ) : array();
-			if ( 'homepage' === ( $target['reason'] ?? '' ) ) {
-				$targets = $this->prioritize_frontend_navigation( $targets, $offset, $navigation, $state['mode'] ?? 'smart' );
+			$record_url_check( 'checked', $http_details + array( 'forms' => $observe( $found, $final_url, $final_target ) ) );
+			$navigation = $scan_navigation ? $this->frontend_discovery_navigation( $body, $final_url ) : array();
+			if ( $navigation ) {
+				$targets = $this->prioritize_frontend_navigation( $targets, $offset, $navigation, $state['mode'] ?? 'smart', $is_homepage );
 			}
 			$url_cache[ $cache_key ] = array(
 				'modified'          => (string) ( $target['modified'] ?? '' ),
 				'checked_at'         => time(),
 				'extractor_version'  => self::FRONTEND_FORM_EXTRACTOR_VERSION,
+				'http_status'        => $code,
 				'discovery_version'  => self::FRONTEND_FORM_DISCOVERY_VERSION,
 				'final_url'          => $final_url,
 				'final_target'       => $final_target,
 				'redirects'          => $location['redirects'],
+				'navigation_scanned' => $scan_navigation,
 				'navigation'         => $navigation,
 				'found'              => $found,
 			);
@@ -7509,9 +7696,13 @@ class SiteAssure_Form_Auditor {
 		$state['placements_hash'] = hash( 'sha256', wp_json_encode( $visible_map ) );
 		if ( ! empty( $state['complete'] ) ) {
 			$state['completed_at'] = time();
-			$state['new_form_keys'] = array_values( array_diff( $this->located_form_keys( $visible_map ), (array) $state['initial_form_keys'] ) );
+			$initial_keys = array_map( array( $this, 'resolve_discovered_form_key' ), (array) $state['initial_form_keys'] );
+			$state['new_form_keys'] = array_values( array_diff( $this->located_form_keys( $visible_map ), $initial_keys ) );
 			$state['total']        = count( $targets );
 			$state['found']        = $this->count_frontend_form_placements( $visible_map );
+			$state['completed_url_checks'] = array_map( static function ( $target ) {
+				return array_intersect_key( $target, array_flip( array( 'id', 'url', 'reason', 'url_check' ) ) );
+			}, array_slice( $targets, 0, self::FRONTEND_FORM_DIAGNOSTIC_URL_LIMIT ) );
 			unset( $state['targets'], $state['map'] );
 			update_option( 'siteassure_form_frontend_discovery_completed_at_v5', time(), false );
 			if ( empty( $state['incremental'] ) ) {
@@ -7540,10 +7731,15 @@ class SiteAssure_Form_Auditor {
 	/** Convert keyed placement storage to arrays used by form records. */
 	private function normalize_frontend_placement_map( $map ) {
 		$visible = array();
+		$post_urls = array();
 		$template_types = $this->form_template_post_types();
 		foreach ( (array) $map as $provider => $forms ) {
+			$provider = sanitize_key( $provider );
 			foreach ( (array) $forms as $identifier => $placements ) {
-				$clean = array();
+				$identifier = $this->resolve_discovery_form_id( $provider, $identifier );
+				if ( '' === $identifier ) {
+					continue;
+				}
 				foreach ( (array) $placements as $placement ) {
 					if ( ! is_array( $placement ) ) {
 						continue;
@@ -7564,15 +7760,68 @@ class SiteAssure_Form_Auditor {
 					$placement['is_template'] = (bool) $is_template;
 					// One form placement per destination post; return/query variants of
 					// that post retain the latest verified URL rather than inflating pages.
-					$key = $post_id ? 'post:' . $post_id : ( $placement['url'] ? strtolower( untrailingslashit( $placement['url'] ) ) : 'post:0' );
-					$clean[ $key ] = $placement;
-				}
-				if ( $clean ) {
-					$visible[ sanitize_key( $provider ) ][ strtolower( (string) $identifier ) ] = array_values( $clean );
+					$url_key = $placement['url'] ? strtolower( untrailingslashit( $placement['url'] ) ) : '';
+					if ( $url_key ) {
+						// A URL-only detection can later acquire a WordPress post ID.
+						if ( $post_id ) {
+							$post_urls[ $provider ][ $identifier ][ $url_key ] = true;
+							unset( $visible[ $provider ][ $identifier ][ $url_key ] );
+						} elseif ( isset( $post_urls[ $provider ][ $identifier ][ $url_key ] ) ) {
+							continue;
+						}
+					}
+					$key = $post_id ? 'post:' . $post_id : ( $url_key ?: 'post:0' );
+					$visible[ $provider ][ $identifier ][ $key ] = $placement;
 				}
 			}
 		}
-		return $visible;
+		return array_map( static function ( $forms ) {
+			return array_map( 'array_values', $forms );
+		}, $visible );
+	}
+
+	/** Resolve rendered identifiers through the owning provider's saved form definition. */
+	private function resolve_discovery_form_id( $provider, $identifier ) {
+		$identifier = strtolower( trim( (string) $identifier ) );
+		if ( isset( $this->discovery_form_ids[ $provider ][ $identifier ] ) ) {
+			return $this->discovery_form_ids[ $provider ][ $identifier ];
+		}
+
+		$is_numeric = ctype_digit( $identifier );
+		$id = $identifier;
+		if ( $is_numeric && in_array( $provider, array( 'cf7', 'wpforms', 'gravityforms', 'formidable' ), true ) ) {
+			$id = ltrim( $identifier, '0' ) ?: '0';
+		}
+
+		if ( 'cf7' === $provider ) {
+			$is_hash = (bool) preg_match( '/^[0-9a-f]{7,64}$/D', $identifier );
+			if ( ! $is_numeric && ! $is_hash ) {
+				// Earlier scans could save parts of CF7 class names as IDs.
+				$id = '';
+			} elseif ( $is_hash && function_exists( 'wpcf7_get_contact_form_by_hash' )
+				&& ( ! $is_numeric || 'wpcf7_contact_form' !== get_post_type( absint( $id ) ) ) ) {
+				// A hash can contain only digits. An existing numeric form ID wins.
+				$form = wpcf7_get_contact_form_by_hash( $identifier );
+				$resolved = is_object( $form ) && is_callable( array( $form, 'id' ) ) ? absint( $form->id() ) : 0;
+				$id = $resolved ? (string) $resolved : $id;
+			}
+		} elseif ( 'formidable' === $provider && '' !== $identifier && ! $is_numeric && is_callable( array( 'FrmForm', 'get_id_by_key' ) ) ) {
+			$resolved = absint( FrmForm::get_id_by_key( $identifier ) );
+			$id = $resolved ? (string) $resolved : $id;
+		}
+
+		$this->discovery_form_ids[ $provider ][ $identifier ] = $id;
+		return $id;
+	}
+
+	/** Compare saved and newly seen forms by the same provider-qualified ID. */
+	private function resolve_discovered_form_key( $key ) {
+		$parts = explode( ':', (string) $key, 2 );
+		if ( 2 !== count( $parts ) ) {
+			return $key;
+		}
+		$id = $this->resolve_discovery_form_id( $parts[0], $parts[1] );
+		return '' !== $id ? $parts[0] . ':' . $id : '';
 	}
 
 	/** Post types that store reusable templates and popups. */
@@ -7617,7 +7866,7 @@ class SiteAssure_Form_Auditor {
 	private function format_form_location_discovery_response( $state ) {
 		$status = $this->get_form_location_discovery_status();
 		$new_keys = 'complete' === $status['status'] && ! empty( $state['new_form_keys'] )
-			? array_intersect( (array) $state['new_form_keys'], $this->located_form_keys( $this->get_frontend_form_placement_map() ) ) : array();
+			? array_intersect( array_unique( array_map( array( $this, 'resolve_discovered_form_key' ), (array) $state['new_form_keys'] ) ), $this->located_form_keys( $this->get_frontend_form_placement_map() ) ) : array();
 		$status['new_form_count'] = count( $new_keys );
 		/* translators: %d: newly discovered forms that have a detected frontend location. */
 		$status['new_forms_message'] = $new_keys ? sprintf( _n( '%d new form found on your website.', '%d new forms found on your website.', count( $new_keys ), 'site-assurance' ), count( $new_keys ) ) : '';
@@ -7636,8 +7885,7 @@ class SiteAssure_Form_Auditor {
 
 		$patterns = array(
 			'cf7' => array(
-				'/\bwpcf7-f([A-Za-z0-9_]+)-p[0-9]+-o[0-9]+\b/i',
-				'/\bwpcf7-f([A-Za-z0-9_]+)(?:-o[0-9]+|-p[0-9]+-o[0-9]+|\b)/i',
+				'/\sid\s*=\s*["\']wpcf7-f([A-Za-z0-9_]+)(?:-p[0-9]+)?(?:-o[0-9]+)?["\']/i',
 				'/\bdata-wpcf7-id\s*=\s*["\']([A-Za-z0-9_-]+)["\']/i',
 			),
 			'wpforms' => array(
@@ -7651,12 +7899,6 @@ class SiteAssure_Form_Auditor {
 			'formidable' => array(
 				'/\bid\s*=\s*["\']frm_form_([0-9]+)_container["\']/i',
 				'/<form\b(?=[^>]*\bclass\s*=\s*["\'][^"\']*\bfrm-show-form\b)(?=[^>]*\bid\s*=\s*["\']form_([A-Za-z0-9_-]+)["\'])[^>]*>/i',
-				'/\bdata-(?:form-id|formid)\s*=\s*["\']([0-9]+)["\']/i',
-			),
-			'elementor' => array(
-				'/<form\b(?=[^>]*\bclass\s*=\s*["\'][^"\']*\belementor-form\b)[^>]*>.*?<input\b[^>]*\bname=["\']form_id["\'][^>]*\bvalue=["\']([A-Za-z0-9_-]+)["\'][^>]*>/is',
-				'/<form\b(?=[^>]*\bclass\s*=\s*["\'][^"\']*\belementor-form\b)[^>]*>.*?<input\b[^>]*\bvalue=["\']([A-Za-z0-9_-]+)["\'][^>]*\bname=["\']form_id["\'][^>]*>/is',
-				'/<form\b(?=[^>]*\bdata-(?:element_type|e-type)\s*=\s*["\']e-form["\'])(?=[^>]*\bdata-id\s*=\s*["\']([A-Za-z0-9_-]+)["\'])[^>]*>/i',
 			),
 			'divi' => array(
 				'/\bdata-form_unique_id\s*=\s*["\']([A-Za-z0-9_-]+)["\']/i',
@@ -7675,7 +7917,6 @@ class SiteAssure_Form_Auditor {
 			'cf7'          => '_wpcf7',
 			'wpforms'      => 'wpforms\\[id\\]',
 			'gravityforms' => 'gform_submit',
-			'formidable'   => 'form_id',
 		);
 		foreach ( $hidden_patterns as $provider => $name_pattern ) {
 			foreach ( array(
@@ -7688,10 +7929,63 @@ class SiteAssure_Form_Auditor {
 			}
 		}
 
+		$this->collect_scoped_form_identifiers( $body, $found );
+
 		foreach ( $found as $provider => $identifiers ) {
 			$found[ $provider ] = array_values( array_unique( array_filter( array_map( 'sanitize_text_field', $identifiers ) ) ) );
 		}
 		return $found;
+	}
+
+	/** Attribute generic IDs to the form or provider-specific wrapper that owns them. */
+	private function collect_scoped_form_identifiers( $body, &$found ) {
+		if ( ! class_exists( 'WP_HTML_Tag_Processor' ) || ! preg_match( '/frm-show-form|frm_forms|elementor-form|e-form/i', $body ) ) {
+			return;
+		}
+
+		$tags = new WP_HTML_Tag_Processor( $body );
+		$provider = '';
+		while ( $tags->next_tag( array( 'tag_closers' => 'visit' ) ) ) {
+			$tag = $tags->get_tag();
+			if ( 'FORM' === $tag ) {
+				$provider = '';
+			}
+			if ( $tags->is_tag_closer() ) {
+				continue;
+			}
+			if ( 'FORM' === $tag ) {
+				if ( in_array( 'e-form', array(
+					strtolower( (string) $tags->get_attribute( 'data-e-type' ) ),
+					strtolower( (string) $tags->get_attribute( 'data-element_type' ) ),
+				), true ) ) {
+					$id = $tags->get_attribute( 'data-id' );
+					if ( is_string( $id ) && preg_match( '/^[A-Za-z0-9_-]+$/D', $id ) ) {
+						$found['elementor'][] = $id;
+					}
+					continue;
+				}
+				$classes = preg_split( '/\s+/', strtolower( (string) $tags->get_attribute( 'class' ) ) );
+				if ( in_array( 'frm-show-form', $classes, true ) ) {
+					$provider = 'formidable';
+				} elseif ( in_array( 'elementor-form', $classes, true ) ) {
+					$provider = 'elementor';
+				}
+			}
+
+			if ( 'INPUT' === $tag && $provider && 'form_id' === $tags->get_attribute( 'name' ) ) {
+				$id = $tags->get_attribute( 'value' );
+				if ( is_string( $id ) && preg_match( '/^[A-Za-z0-9_-]+$/D', $id ) ) {
+					$found[ $provider ][] = $id;
+					$provider = '';
+				}
+			}
+
+			$data_id = $tags->get_attribute( 'data-form-id' ) ?: $tags->get_attribute( 'data-formid' );
+			if ( is_string( $data_id ) && ctype_digit( $data_id ) &&
+				( ( 'FORM' === $tag && 'formidable' === $provider ) || preg_match( '/(?:^|\s)frm_forms(?:\s|$)/i', (string) $tags->get_attribute( 'class' ) ) ) ) {
+				$found['formidable'][] = $data_id;
+			}
+		}
 	}
 
 	/**

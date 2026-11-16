@@ -71,7 +71,10 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 			return $values;
 		}
 		if ( $this->manager->is_cloud_formidable_test_running() ) {
-			$this->manager->record_formidable_cloud_processing_started( $form_id );
+			$entry_key = $this->manager->record_formidable_cloud_processing_started( $form_id );
+			if ( $entry_key ) {
+				$values['item_key'] = $entry_key;
+			}
 			return $values;
 		}
 		$this->manager->begin_real_form_request( $this->get_id(), $form_id, $this->form_title( $form_id ) );
@@ -309,7 +312,7 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 			'form_selector'          => '#frm_form_' . $form_id . '_container form, form#form_' . $form_key . ', form.frm-show-form:has(input[name="form_id"][value="' . $form_id . '"])',
 			'submit_selector'        => '#frm_form_' . $form_id . '_container .frm_button_submit, form#form_' . $form_key . ' .frm_button_submit, form.frm-show-form:has(input[name="form_id"][value="' . $form_id . '"]) [type="submit"]',
 			'ajax_enabled'           => true,
-			'entry_storage_expected' => ! $registration_validation,
+			'entry_storage_expected' => ! $registration_validation && $this->form_stores_entries( $form ),
 			'registration_validation_url' => $registration_validation ? rest_url( 'site-assurance/v1/formidable-registration-validation' ) : null,
 			'confirmation_type'      => 'unknown',
 			'confirmation_url'       => null,
@@ -426,6 +429,16 @@ class SiteAssure_Form_Adapter_Formidable extends SiteAssure_Form_Adapter_Abstrac
 	private function form_row( $form_id ) {
 		global $wpdb;
 		return (array) $wpdb->get_row( $wpdb->prepare( "SELECT id, form_key, name, status, options, created_at FROM {$wpdb->prefix}frm_forms WHERE id = %d LIMIT 1", absint( $form_id ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+	}
+
+	/** Read the setting again for the authorized submission request. */
+	public function entry_storage_enabled( $form_id ) {
+		return $this->form_stores_entries( $this->form_row( $form_id ) );
+	}
+
+	private function form_stores_entries( $form ) {
+		$options = (array) maybe_unserialize( $form['options'] ?? array() );
+		return empty( $options['no_save'] );
 	}
 
 	/** @param int $form_id Form ID. @return string */

@@ -403,6 +403,7 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 		$this->manager->resolve_tracked_provider_ids( $this->get_id(), array_keys( $forms ) );
 		$out = array();
 		foreach ( $forms as $form ) {
+			$form['placements'] = $this->manager->merge_rendered_form_placements( $this->get_id(), $form['id'], $form['placements'] );
 			$out[] = $this->finalize_form( $form );
 		}
 		$this->forms_cache = $out;

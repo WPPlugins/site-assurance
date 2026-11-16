@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.110
+Stable tag: 0.21.112
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -100,7 +100,18 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 
 == Changelog ==
 
+= 0.21.112 =
+* Follow navigation from pages linked by the homepage so form discovery can reach pages listed in translated menus.
+* Count each supported form once per page, including forms identified by a Formidable form key or a Contact Form 7 hash.
+* Attribute rendered form IDs to the correct provider and include verified Elementor locations in the form picker.
+* Report Formidable CAPTCHA when the form has a CAPTCHA field and its site key is available.
+
+= 0.21.111 =
+* Respect form entry-storage settings during controlled tests and verify removal of saved test entries.
+* Include per-URL discovery outcomes, redirects and detected form IDs in the plugin diagnostics export.
+
 = 0.21.110 =
+* Respect HTTP 429 retry timing on local form-page requests. Use a recent cloud visibility result for the same form and page to clear the local connectivity warning.
 * Clear WordPress mail alerts when a later handoff succeeds or the cloud verifies a test email sent after the last failure.
 * Wait for the frontend access result before enabling Continue and leave login, registration and thank-you pages unchecked by default.
 * Include the PHP error message and source location in cloud fatal-error findings, with sensitive details removed.

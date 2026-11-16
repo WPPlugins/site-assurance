@@ -1550,13 +1550,21 @@ class SiteAssure_Scanner {
 			: array( 'forms' => array_slice( (array) ( $operational['presence_attention_forms'] ? $operational['presence_attention_forms'] : $operational['presence_checked_forms'] ), 0, 20 ) );
 		$checks[] = $this->check( 'form_frontend_presence', 'forms', $presence_status, __( 'Tracked form frontend presence', 'site-assurance' ), $presence_message, $presence_details );
 
-		$requests = (array) $operational['presence_request_forms'];
+		$requests             = (array) $operational['presence_request_forms'];
+		$connectivity_warning = ! empty( $operational['presence_connectivity_warning'] );
+		$connectivity_message = __( 'No local form-page request failures are outstanding.', 'site-assurance' );
 		if ( $requests && ! $operational['presence_attention'] && ! $cloud_authoritative_presence ) {
 			$checks[0]['message'] = __( 'Frontend presence could not be verified because a local page request failed. A missing form has not been established.', 'site-assurance' );
 		}
-		$checks[] = $this->check( 'form_frontend_connectivity', 'forms', $operational['presence_connectivity_warning'] ? 'warning' : ( $requests ? 'info' : 'pass' ),
-			__( 'Tracked form page connectivity', 'site-assurance' ),
-			$requests ? ( $operational['presence_connectivity_warning'] ? __( 'Local form-page verification still cannot complete after the automatic recovery attempts.', 'site-assurance' ) : __( 'Local form-page verification could not complete. Recovery requests are scheduled automatically.', 'site-assurance' ) ) : __( 'No local form-page request failures are outstanding.', 'site-assurance' ),
+		if ( $connectivity_warning ) {
+			$connectivity_message = __( 'Local form-page verification still cannot complete after the automatic recovery attempts.', 'site-assurance' );
+		} elseif ( $requests ) {
+			$connectivity_message = $cloud_authoritative_presence
+				? __( 'Cloud monitoring confirmed form visibility while the local page request was blocked.', 'site-assurance' )
+				: __( 'Local form-page verification could not complete. Recovery requests are scheduled automatically.', 'site-assurance' );
+		}
+		$checks[] = $this->check( 'form_frontend_connectivity', 'forms', $connectivity_warning ? 'warning' : ( $requests ? 'info' : 'pass' ),
+			__( 'Tracked form page connectivity', 'site-assurance' ), $connectivity_message,
 			array( 'forms' => array_slice( $requests ? $requests : (array) $operational['presence_checked_forms'], 0, 20 ), 'request_failure' => (bool) $requests, 'cloud_visibility_passed' => $cloud_authoritative_presence, 'cloud_public_authority' => $cloud_authoritative_presence, 'local_access_blocked' => $cloud_authoritative_presence ) );
 		return $checks;
 	}

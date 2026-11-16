@@ -492,14 +492,15 @@ class SiteAssure_Challenge_Protection {
 			}
 			if ( $has_captcha ) {
 				$captcha = $this->formidable_captcha_settings();
+				if ( ! $captcha['has_site_key'] ) {
+					return $protections;
+				}
 				$protections[] = $this->form_protection(
 					$captcha['technology'],
 					$captcha['label'],
 					'Formidable Forms',
-					$captcha['configured'] ? 'pass' : 'warning',
-					$captcha['configured']
-						? sprintf( /* translators: %s: challenge or anti-spam provider name. */ __( 'A Formidable Forms CAPTCHA field using %s was found in this form.', 'site-assurance' ), $captcha['label'] )
-						: sprintf( /* translators: %s: challenge or anti-spam provider name. */ __( 'A Formidable Forms CAPTCHA field using %s was found, but its global key configuration needs review.', 'site-assurance' ), $captcha['label'] )
+					'pass',
+					sprintf( /* translators: %s: challenge or anti-spam provider name. */ __( 'A Formidable Forms CAPTCHA field using %s was found in this form.', 'site-assurance' ), $captcha['label'] )
 				);
 			}
 		}
@@ -526,14 +527,19 @@ class SiteAssure_Challenge_Protection {
 			}
 			return is_array( $settings ) && isset( $settings[ $key ] ) ? $settings[ $key ] : $default;
 		};
+		$labels = array( 'recaptcha' => 'Google reCAPTCHA', 'hcaptcha' => 'hCaptcha', 'turnstile' => 'Cloudflare Turnstile' );
 		$active = sanitize_key( (string) $get( 'active_captcha', 'recaptcha' ) );
-		if ( 'turnstile' === $active ) {
-			return array( 'technology' => 'turnstile', 'label' => 'Cloudflare Turnstile', 'configured' => '' !== trim( (string) $get( 'turnstile_pubkey', '' ) ) );
+		$active = isset( $labels[ $active ] ) ? $active : 'recaptcha';
+		$key_option = 'recaptcha' === $active ? 'pubkey' : $active . '_pubkey';
+		$has_site_key = '' !== trim( (string) $get( $key_option, '' ) );
+		if ( is_callable( array( 'FrmFieldCaptcha', 'should_show_captcha' ) ) ) {
+			try {
+				$has_site_key = (bool) FrmFieldCaptcha::should_show_captcha();
+			} catch ( Throwable $exception ) {
+				// Retain the saved settings when the rendering helper is unavailable.
+			}
 		}
-		if ( 'hcaptcha' === $active ) {
-			return array( 'technology' => 'hcaptcha', 'label' => 'hCaptcha', 'configured' => '' !== trim( (string) $get( 'hcaptcha_pubkey', '' ) ) );
-		}
-		return array( 'technology' => 'recaptcha', 'label' => 'Google reCAPTCHA', 'configured' => '' !== trim( (string) $get( 'pubkey', '' ) ) );
+		return array( 'technology' => $active, 'label' => $labels[ $active ], 'has_site_key' => $has_site_key );
 	}
 
 	/** @return array */
