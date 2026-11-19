@@ -20,7 +20,7 @@ class SiteAssure_Form_Auditor {
 	 *
 	 * Increment this only when supported provider markup or extraction rules change.
 	 */
-	const FRONTEND_FORM_EXTRACTOR_VERSION = 5;
+	const FRONTEND_FORM_EXTRACTOR_VERSION = 6;
 
 	/** Final-URL attribution and navigation-priority cache format. */
 	const FRONTEND_FORM_DISCOVERY_VERSION = 1;
@@ -184,6 +184,7 @@ class SiteAssure_Form_Auditor {
 			'formidable'   => new SiteAssure_Form_Adapter_Formidable( $this, $logger ),
 			'elementor'    => new SiteAssure_Form_Adapter_Elementor( $this, $logger ),
 			'divi'         => new SiteAssure_Form_Adapter_Divi( $this, $logger ),
+			'ninjaforms'   => new SiteAssure_Form_Adapter_Ninja_Forms( $this, $logger ),
 		);
 	}
 
@@ -371,7 +372,7 @@ class SiteAssure_Form_Auditor {
 	/** Capture only a bounded rule ID, never Maspik field values, IPs, or content. */
 	public function record_maspik_cloud_test_block( $submission, $verdict ) {
 		if ( ! $this->is_cloud_form_test_running() || ! is_object( $submission ) || ! is_object( $verdict ) || empty( $verdict->isSpam ) ) { return; }
-		$source_map = array( 'cf7' => 'contact_form_7', 'wpforms' => 'wpforms', 'gravityforms' => 'gravity_forms', 'formidable' => 'formidable_forms', 'elementor' => 'elementor_forms', 'elementor_atomic' => 'elementor_forms', 'divi' => 'divi_forms' );
+		$source_map = array( 'cf7' => 'contact_form_7', 'wpforms' => 'wpforms', 'gravityforms' => 'gravity_forms', 'formidable' => 'formidable_forms', 'elementor' => 'elementor_forms', 'elementor_atomic' => 'elementor_forms', 'divi' => 'divi_forms', 'ninjaforms' => 'ninja_forms' );
 		$source = isset( $submission->source ) ? sanitize_key( $submission->source ) : '';
 		if ( ! isset( $source_map[ $source ] ) || ! $this->is_cloud_form_test_running( $source_map[ $source ] ) ) { return; }
 		// A page can submit several forms. Never attribute another form's block to this signed run.
@@ -457,6 +458,9 @@ class SiteAssure_Form_Auditor {
 
 	/** Authorize one request-scoped Gravity Forms cloud transaction test. */
 	public function authorize_cloud_gravity_forms_test( $context ) {
+		if ( empty( SiteAssure_Gravity_Forms_Safety::feed_policy( absint( $context['form_id'] ?? 0 ) )['supported'] ) ) {
+			return false;
+		}
 		if ( ! $this->authorize_cloud_form_test( $context, 'gravity_forms' ) ) {
 			return false;
 		}
@@ -512,7 +516,7 @@ class SiteAssure_Form_Auditor {
 		$inbox    = sanitize_email( isset( $context['inbox_address'] ) ? $context['inbox_address'] : '' );
 		$scenario = sanitize_key( isset( $context['scenario'] ) ? $context['scenario'] : 'standard' );
 		$provider = sanitize_key( $provider );
-		if ( ! $form_id || ! $run_id || ! $inbox || ! is_email( $inbox ) || ! in_array( $provider, array( 'contact_form_7', 'wpforms', 'gravity_forms', 'formidable_forms', 'elementor_forms', 'divi_forms' ), true ) ) {
+		if ( ! $form_id || ! $run_id || ! $inbox || ! is_email( $inbox ) || ! in_array( $provider, array( 'contact_form_7', 'wpforms', 'gravity_forms', 'formidable_forms', 'elementor_forms', 'divi_forms', 'ninja_forms' ), true ) ) {
 			return false;
 		}
 
@@ -597,6 +601,51 @@ class SiteAssure_Form_Auditor {
 			add_action( 'shutdown', array( $this, 'cleanup_authorized_cloud_uploads' ), 950 );
 		}
 		return true;
+	}
+
+	/** Authorize rendering without consuming or arming the submission token. */
+	public function authorize_cloud_ninja_render( $context ) {
+		$adapter = $this->get_adapter( 'ninjaforms' );
+		if ( ! $adapter || ! $adapter->is_available() || ! $adapter->arm_render( $context ) ) {
+			return false;
+		}
+		$context['request_transport'] = 'browser_render';
+		return $this->authorize_cloud_form_test( $context, 'ninja_forms' );
+	}
+
+	public function record_ninja_captcha_bypass( $form_id ) {
+		if ( $this->is_cloud_form_test_running( 'ninja_forms' ) && absint( $form_id ) === absint( $this->cloud_form_test_context['form_id'] ) ) {
+			$this->record_cloud_antispam_bypass( 'form_provider', 'ninja_forms_get_fields/recaptcha' );
+		}
+	}
+
+	public function authorize_cloud_ninja_test( $context, $payload ) {
+		$adapter = $this->get_adapter( 'ninjaforms' );
+		if ( ! $adapter || ! $adapter->is_available() || ! $adapter->arm_submission( $context, $payload ) ) {
+			return false;
+		}
+		$context['request_transport'] = 'ninja_ajax';
+		return $this->authorize_cloud_form_test( $context, 'ninja_forms' );
+	}
+
+	public function record_ninja_cloud_completion( $form_id, $excluded, $data, $upload_count, $upload_cleanup ) {
+		if ( ! $this->is_cloud_form_test_running( 'ninja_forms' ) || $form_id !== absint( $data['form_id'] ?? 0 ) ) {
+			return;
+		}
+		$this->record_provider_action_suppression( $excluded, 'ninja_forms_submission_actions' );
+		$status = empty( $data['errors'] ) ? 'passed' : 'failed';
+		$this->cloud_form_test_context['submission_status'] = $status;
+		$this->cloud_form_test_context['response_code'] = 'passed' === $status ? 'submitted' : 'validation_failed';
+		$this->cloud_form_test_context['response_message'] = 'passed' === $status
+			? __( 'Ninja Forms processed the controlled submission.', 'site-assurance' )
+			: __( 'Ninja Forms rejected the controlled submission.', 'site-assurance' );
+		$this->cloud_form_test_context['entry_storage_expected'] = false;
+		$this->cloud_form_test_context['entry_cleanup'] = 'not_applicable';
+		$this->cloud_form_test_context['entry_cleanup_reason'] = 'storage_disabled';
+		$this->cloud_form_test_context['upload_success_count'] = $upload_count;
+		$this->cloud_form_test_context['upload_count'] = $upload_count;
+		$this->cloud_form_test_context['upload_cleanup'] = $upload_cleanup;
+		$this->cloud_form_test_context['provider_result_observed_at'] = gmdate( 'Y-m-d\TH:i:s.000\Z' );
 	}
 
 	/** Whether any supported cloud form test is active for the current request. */
@@ -2017,6 +2066,7 @@ class SiteAssure_Form_Auditor {
 			'formidable_forms'=> 'formidable',
 			'elementor_forms' => 'elementor',
 			'divi_forms'      => 'divi',
+			'ninja_forms'     => 'ninjaforms',
 		);
 		$provider = sanitize_key( $provider );
 		return isset( $map[ $provider ] ) ? $map[ $provider ] : $provider;
@@ -2789,6 +2839,7 @@ class SiteAssure_Form_Auditor {
 			'formidable_forms' => 'formidable',
 			'elementor_forms'  => 'elementor',
 			'divi_forms'       => 'divi',
+			'ninja_forms'      => 'ninjaforms',
 		);
 		$native_provider = isset( $native_provider[ $provider ] ) ? $native_provider[ $provider ] : $provider;
 		$normalized_form_id = in_array( $native_provider, array( 'elementor', 'divi' ), true ) ? sanitize_text_field( (string) $form_id ) : absint( $form_id );
@@ -5111,6 +5162,7 @@ class SiteAssure_Form_Auditor {
 				'formidable'    => 'formidable_forms',
 				'elementor'     => 'elementor_forms',
 				'divi'          => 'divi_forms',
+				'ninjaforms'    => 'ninja_forms',
 			);
 			$provider = isset( $provider_map[ $form['provider'] ] ) ? $provider_map[ $form['provider'] ] : '';
 			if ( ! $provider ) {
@@ -6645,7 +6697,7 @@ class SiteAssure_Form_Auditor {
 				'id'          => absint( $row['ID'] ),
 				'title'       => $row['post_title'] ? sanitize_text_field( $row['post_title'] ) : sprintf( /* translators: %d: record ID. */ __( 'Content #%d', 'site-assurance' ), absint( $row['ID'] ) ),
 				'type'        => sanitize_key( $row['post_type'] ),
-				'url'         => $is_template ? '' : esc_url_raw( get_permalink( absint( $row['ID'] ) ) ),
+				'url'         => $is_template ? '' : SiteAssure_Utils::form_page_permalink( $row['ID'] ),
 				'is_template' => $is_template,
 			);
 		}
@@ -6725,7 +6777,7 @@ class SiteAssure_Form_Auditor {
 			$this->remove_form_discovery_post( absint( $post_id ) );
 			return;
 		}
-		$url = SiteAssure_Utils::sanitize_form_monitor_url( get_permalink( $post_id ) );
+		$url = SiteAssure_Utils::sanitize_form_monitor_url( SiteAssure_Utils::form_page_permalink( $post_id ) );
 		if ( ! $url ) {
 			return;
 		}
@@ -7135,7 +7187,7 @@ class SiteAssure_Form_Auditor {
 		$add( home_url( '/' ), $front_id, $front_id ? get_the_title( $front_id ) : __( 'Homepage', 'site-assurance' ), 'page', 'homepage' );
 		$posts_page_id = absint( get_option( 'page_for_posts' ) );
 		if ( $posts_page_id ) {
-			$add( get_permalink( $posts_page_id ), $posts_page_id, get_the_title( $posts_page_id ), 'page', 'posts_page' );
+			$add( SiteAssure_Utils::form_page_permalink( $posts_page_id ), $posts_page_id, get_the_title( $posts_page_id ), 'page', 'posts_page' );
 		}
 
 		$settings = SiteAssure_Utils::get_settings();
@@ -7147,7 +7199,7 @@ class SiteAssure_Form_Auditor {
 			foreach ( array( 'shop', 'cart', 'checkout', 'myaccount' ) as $page_key ) {
 				$page_id = 'shop' === $page_key ? absint( wc_get_page_id( 'shop' ) ) : absint( wc_get_page_id( $page_key ) );
 				if ( $page_id > 0 ) {
-					$add( get_permalink( $page_id ), $page_id, get_the_title( $page_id ), 'page', 'woocommerce' );
+					$add( SiteAssure_Utils::form_page_permalink( $page_id ), $page_id, get_the_title( $page_id ), 'page', 'woocommerce' );
 				}
 			}
 		}
@@ -7192,7 +7244,7 @@ class SiteAssure_Form_Auditor {
 			)
 		);
 		foreach ( (array) $page_ids as $post_id ) {
-			$add( get_permalink( $post_id ), $post_id, get_the_title( $post_id ), 'page', 'all_pages' );
+			$add( SiteAssure_Utils::form_page_permalink( $post_id ), $post_id, get_the_title( $post_id ), 'page', 'all_pages' );
 		}
 
 		// Stored provider references are cheap targeted candidates and do not require
@@ -7200,7 +7252,7 @@ class SiteAssure_Form_Auditor {
 		$search_types = array_values( array_diff( $post_types, array( 'page' ) ) );
 		if ( $search_types ) {
 			$placeholders = implode( ',', array_fill( 0, count( $search_types ), '%s' ) );
-			$needles      = array( 'wpcf7', 'contact-form-7', 'wpforms', 'gravityform', 'gform_', 'formidable', 'frm_form_', 'elementor-form', 'et_pb_contact_form', 'divi/contact-form' );
+			$needles      = array( 'wpcf7', 'contact-form-7', 'wpforms', 'gravityform', 'gform_', 'formidable', 'frm_form_', 'ninja_form', 'nf-form-', 'elementor-form', 'et_pb_contact_form', 'divi/contact-form' );
 			$conditions   = array();
 			$args         = array_merge( array( $wpdb->posts ), $search_types );
 			foreach ( $needles as $needle ) {
@@ -7213,7 +7265,7 @@ class SiteAssure_Form_Auditor {
 			foreach ( (array) $candidate_ids as $post_id ) {
 				$post = get_post( $post_id );
 				if ( $post ) {
-					$add( get_permalink( $post_id ), $post_id, get_the_title( $post_id ), $post->post_type, 'provider_reference' );
+					$add( SiteAssure_Utils::form_page_permalink( $post_id ), $post_id, get_the_title( $post_id ), $post->post_type, 'provider_reference' );
 				}
 			}
 		}
@@ -7246,7 +7298,7 @@ class SiteAssure_Form_Auditor {
 			}
 
 			foreach ( (array) $ids as $post_id ) {
-				$add( get_permalink( $post_id ), $post_id, get_the_title( $post_id ), $post_type, 'sample' );
+				$add( SiteAssure_Utils::form_page_permalink( $post_id ), $post_id, get_the_title( $post_id ), $post_type, 'sample' );
 			}
 		}
 
@@ -7789,7 +7841,7 @@ class SiteAssure_Form_Auditor {
 
 		$is_numeric = ctype_digit( $identifier );
 		$id = $identifier;
-		if ( $is_numeric && in_array( $provider, array( 'cf7', 'wpforms', 'gravityforms', 'formidable' ), true ) ) {
+		if ( $is_numeric && in_array( $provider, array( 'cf7', 'wpforms', 'gravityforms', 'formidable', 'ninjaforms' ), true ) ) {
 			$id = ltrim( $identifier, '0' ) ?: '0';
 		}
 
@@ -7881,7 +7933,7 @@ class SiteAssure_Form_Auditor {
 	/** Extract identifiers for all supported form providers from rendered HTML. */
 	private function extract_supported_form_identifiers( $body ) {
 		$body  = (string) $body;
-		$found = array( 'cf7' => array(), 'wpforms' => array(), 'gravityforms' => array(), 'formidable' => array(), 'elementor' => array(), 'divi' => array() );
+		$found = array( 'cf7' => array(), 'wpforms' => array(), 'gravityforms' => array(), 'formidable' => array(), 'elementor' => array(), 'divi' => array(), 'ninjaforms' => array() );
 
 		$patterns = array(
 			'cf7' => array(
@@ -7899,6 +7951,9 @@ class SiteAssure_Form_Auditor {
 			'formidable' => array(
 				'/\bid\s*=\s*["\']frm_form_([0-9]+)_container["\']/i',
 				'/<form\b(?=[^>]*\bclass\s*=\s*["\'][^"\']*\bfrm-show-form\b)(?=[^>]*\bid\s*=\s*["\']form_([A-Za-z0-9_-]+)["\'])[^>]*>/i',
+			),
+			'ninjaforms' => array(
+				'/\bid\s*=\s*["\']nf-form-([0-9]+)(?:_[0-9]+)?-cont["\']/i',
 			),
 			'divi' => array(
 				'/\bdata-form_unique_id\s*=\s*["\']([A-Za-z0-9_-]+)["\']/i',

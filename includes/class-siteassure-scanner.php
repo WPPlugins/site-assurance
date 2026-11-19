@@ -1042,7 +1042,7 @@ class SiteAssure_Scanner {
 
 		$settings = SiteAssure_Utils::get_settings();
 		$matched  = array();
-		$permalink = get_permalink( $post_id );
+		$permalink = SiteAssure_Utils::form_page_permalink( $post_id );
 		$permalink = $permalink ? strtolower( untrailingslashit( SiteAssure_Utils::sanitize_monitor_url( $permalink ) ) ) : '';
 		foreach ( isset( $settings['critical_pages'] ) ? (array) $settings['critical_pages'] : array() as $page ) {
 			$url = ! empty( $page['url'] ) ? SiteAssure_Utils::sanitize_monitor_url( $page['url'] ) : '';
@@ -1053,6 +1053,18 @@ class SiteAssure_Scanner {
 			$page_url     = strtolower( untrailingslashit( $url ) );
 			if ( $page_post_id === $post_id || ( ! $page_post_id && $permalink && hash_equals( $page_url, $permalink ) ) ) {
 				$matched[ sha1( $page_url ) ] = esc_url_raw( $url );
+				$change = $this->critical_page_permalink_change( $page );
+				if ( $change ) {
+					$observed = (array) get_option( 'siteassure_page_permalink_edits', array() );
+					if ( ( $observed[ $post_id ]['revision'] ?? '' ) !== $change['revision'] ) {
+						$observed[ $post_id ] = array(
+							'revision' => $change['revision'],
+							'editor' => sanitize_text_field( wp_get_current_user()->display_name ),
+							'edited_at' => gmdate( 'c' ),
+						);
+						update_option( 'siteassure_page_permalink_edits', $observed, false );
+					}
+				}
 			}
 		}
 		if ( $this->cloud && $this->cloud->is_reporting_active() && ! empty( $settings['cloud_uptime_monitoring'] ) && absint( get_option( 'page_on_front' ) ) === $post_id ) {
@@ -1080,6 +1092,25 @@ class SiteAssure_Scanner {
 		}
 		update_option( 'siteassure_critical_page_content_refreshes', $refreshes, false );
 		do_action( 'siteassure_critical_page_content_changed', $post_id, array_values( $matched ), $revision );
+	}
+
+	/** Determine a changed permalink from the saved WordPress object. */
+	public function critical_page_permalink_change( $page ) {
+		$id = absint( $page['post_id'] ?? 0 );
+		$post = $id ? get_post( $id ) : null;
+		if ( ! $post || 'publish' !== $post->post_status || ! empty( $post->post_password ) ) {
+			return array();
+		}
+		$old = SiteAssure_Utils::sanitize_monitor_url( $page['url'] ?? '' );
+		$new = SiteAssure_Utils::form_page_permalink( $id );
+		if ( ! $old || ! $new || untrailingslashit( $old ) === untrailingslashit( $new )
+			|| ! SiteAssure_Utils::same_site_url( $old, home_url( '/' ) ) || ! SiteAssure_Utils::same_site_url( $new, home_url( '/' ) ) ) {
+			return array();
+		}
+		$revision = hash( 'sha256', $id . "\n" . $old . "\n" . $new );
+		$record = get_option( 'siteassure_page_permalink_edits', array() )[ $id ] ?? array();
+		$editor = ( $record['revision'] ?? '' ) === $revision ? $record : array();
+		return array( 'post_id' => $id, 'old_url' => $old, 'new_url' => $new, 'revision' => $revision ) + $editor;
 	}
 
 	/** Remove a stale page-specific content baseline. */
@@ -1241,7 +1272,7 @@ class SiteAssure_Scanner {
 		$recaptcha_markup  = (bool) preg_match( '/(?:g-recaptcha(?:-response)?|google\.com\/recaptcha|grecaptcha\.execute)/iu', $haystack );
 		$hcaptcha_markup   = (bool) preg_match( '/(?:h-captcha(?:-response)?|hcaptcha\.com\/(?:1\/api|captcha))/iu', $haystack );
 		$http_error        = $status >= 400;
-		$has_form_markup   = (bool) preg_match( '/<form\b|wpcf7-form|wpforms-form|gform_wrapper|frm_forms/iu', $haystack );
+		$has_form_markup   = (bool) preg_match( '/<form\b|wpcf7-form|wpforms-form|gform_wrapper|frm_forms|nf-form-cont/iu', $haystack );
 		$full_page_language = $challenge_language && ( $http_error || ( ! $has_form_markup && preg_match( '/just a moment|attention required|checking (?:your )?browser|security verification|please wait while your request is being verified|verify (?:that )?you are human|enable javascript and cookies/iu', $visible ) ) );
 
 		if ( 'challenge' === $cf_mitigated ) {

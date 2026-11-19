@@ -1006,6 +1006,7 @@ class SiteAssure_Events {
 		$critical = array(
 			'woocommerce/woocommerce.php',
 			'contact-form-7/wp-contact-form-7.php',
+			'ninja-forms/ninja-forms.php',
 		);
 
 		if ( in_array( $plugin, $critical, true ) ) {

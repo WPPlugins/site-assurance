@@ -161,6 +161,16 @@ class SiteAssure_Plugin {
 	 */
 	public function maybe_upgrade() {
 		$installed = (string) get_option( 'siteassure_version', '0.0.0' );
+		// Refresh definitions once even when replacing an earlier ZIP of this version.
+		if ( ! get_option( 'siteassure_localized_page_permalink_sync_v1', false ) && $this->cloud->is_reporting_active() ) {
+			$this->cloud->schedule_remote_monitor_sync();
+			update_option( 'siteassure_localized_page_permalink_sync_v1', 1, false );
+		}
+		if ( function_exists( 'Ninja_Forms' ) && ! get_option( 'siteassure_ninja_form_eligibility_sync_v2', false ) && $this->cloud->is_reporting_active() ) {
+			$this->cloud->schedule_form_monitor_sync();
+			$this->cloud->schedule_remote_monitor_sync();
+			update_option( 'siteassure_ninja_form_eligibility_sync_v2', 1, false );
+		}
 		// Unpublished development builds were consolidated into the next SVN release.
 		// Keep the upgrade marker current so later public upgrades are not skipped.
 		if ( '0.21.93' === SITEASSURE_VERSION && in_array( $installed, array( '0.21.94', '0.21.95' ), true ) ) {

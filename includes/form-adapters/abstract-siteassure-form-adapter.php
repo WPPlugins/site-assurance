@@ -260,7 +260,7 @@ abstract class SiteAssure_Form_Adapter_Abstract implements SiteAssure_Form_Adapt
 				'id'          => absint( $row['ID'] ),
 				'title'       => $row['post_title'] ? sanitize_text_field( $row['post_title'] ) : sprintf( /* translators: %d: record ID. */ __( 'Content #%d', 'site-assurance' ), absint( $row['ID'] ) ),
 				'type'        => sanitize_key( $row['post_type'] ),
-				'url'         => $is_template ? '' : esc_url_raw( get_permalink( absint( $row['ID'] ) ) ),
+				'url'         => $is_template ? '' : SiteAssure_Utils::form_page_permalink( $row['ID'] ),
 				'is_template' => $is_template,
 			);
 		}

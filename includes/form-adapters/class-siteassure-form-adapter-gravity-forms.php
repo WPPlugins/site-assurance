@@ -191,6 +191,9 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 			if ( ! $field_id || in_array( $type, array( 'html', 'section', 'page' ), true ) ) {
 				continue;
 			}
+			if ( SiteAssure_Gravity_Forms_Safety::official_captcha_field( $type ) || SiteAssure_Gravity_Forms_Safety::payment_field( $type ) ) {
+				continue;
+			}
 			$date_parts = $this->date_field_parts( $field, $field_id );
 			if ( $date_parts ) {
 				foreach ( $date_parts as $part ) $fields[] = array( 'name' => 'input_' . str_replace( '.', '_', $part['id'] ), 'selector' => '#input_' . $form_id . '_' . str_replace( '.', '_', $part['id'] ), 'kind' => $part['kind'], 'value' => $part['value'], 'values' => array(), 'required' => $required );
@@ -293,6 +296,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 				'external_integrations_suppressed' => true,
 				'add_on_feeds_detected'            => ! empty( $compatibility['suppressed_feeds'] ),
 				'feed_suppression_supported'        => true,
+				'render_isolation_required'       => SiteAssure_Gravity_Forms_Safety::official_recaptcha_addon_available() || in_array( 'payment', array_column( $compatibility['suppressed_feeds'], 'kind' ), true ),
 				'suppressed_add_on_feeds'           => $compatibility['suppressed_feeds'],
 			),
 			'antispam'                          => $this->manager->get_transaction_antispam_profile( 'gravity_forms', $form_id, $form ),
@@ -317,7 +321,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 		if ( ! $placement_detected ) {
 			return array( 'supported' => false, 'reason' => __( 'Transaction testing requires a detected public or sitewide placement for this Gravity Forms form.', 'site-assurance' ) );
 		}
-		$unsafe           = array( 'post_image', 'signature', 'list', 'repeater', 'product', 'quantity', 'option', 'shipping', 'total', 'coupon', 'creditcard', 'post_title', 'post_content', 'post_excerpt', 'post_category', 'post_tags', 'post_custom_field' );
+		$unsafe           = array( 'post_image', 'signature', 'list', 'repeater', 'post_title', 'post_content', 'post_excerpt', 'post_category', 'post_tags', 'post_custom_field' );
 		$page_break_count = 0;
 		foreach ( (array) $this->array_value( $form, 'fields', array() ) as $field ) {
 			$type       = sanitize_key( (string) ( is_object( $field ) && isset( $field->type ) ? $field->type : $this->array_value( $field, 'type' ) ) );
@@ -326,11 +330,11 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 				++$page_break_count;
 				continue;
 			}
-			if ( $this->is_challenge_field_type( $type, $input_type ) ) {
+			if ( $this->is_challenge_field_type( $type, $input_type ) && ! SiteAssure_Gravity_Forms_Safety::official_captcha_field( $type ) ) {
 				return array( 'supported' => false, 'reason' => __( 'This Gravity Forms form uses browser challenge protection that is not yet supported by cloud transactions.', 'site-assurance' ) );
 			}
 			if ( in_array( $type, $unsafe, true ) || in_array( $input_type, $unsafe, true ) ) {
-				return array( 'supported' => false, 'reason' => __( 'This Gravity Forms form contains a payment, upload, post-creation, or other complex field that is excluded from controlled transactions.', 'site-assurance' ) );
+				return array( 'supported' => false, 'reason' => __( 'This Gravity Forms form contains a post-creation or other complex field that is excluded from controlled transactions.', 'site-assurance' ) );
 			}
 		}
 		if ( $page_break_count + 1 > 12 ) {
@@ -421,7 +425,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 					'challenge_source'       => $raw_form,
 					'transaction_supported'  => $compatibility['supported'],
 					'transaction_reason'     => $compatibility['reason'],
-					'transaction_excluded_actions' => ! empty( $compatibility['suppressed_feeds'] ) ? array( 'gravityformswebhooks' ) : array(),
+					'transaction_excluded_actions' => array_values( array_unique( wp_list_pluck( $compatibility['suppressed_feeds'] ?? array(), 'addon' ) ) ),
 				)
 			);
 		}
@@ -481,7 +485,8 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 						$_FILES   = array();
 						if ( $add_akismet_filter ) { add_filter( $akismet_hook, '__return_false', PHP_INT_MAX ); }
 						$validation_attempted = true;
-						$result = $this->manager->validate_gravity_forms_locally( $form_id, $inputs );
+						// GFAPI merges its input argument into the POST values already set for this check.
+						$result = $this->manager->validate_gravity_forms_locally( $form_id, array() );
 					} finally {
 						if ( $add_akismet_filter ) { remove_filter( $akismet_hook, '__return_false', PHP_INT_MAX ); }
 						SiteAssure_Utils::restore_synthetic_request_state( $request_state );
@@ -507,7 +512,7 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 							: __( 'Test values passed Gravity Forms field validation. Browser-only honeypot and speed checks, Akismet, and supported anti-spam integrations were excluded only for this authorized local check. No entry, add-on feed, confirmation, or real notification was created.', 'site-assurance' );
 						$can_test_notification = true;
 					} else {
-						$failures = $this->summarize_validation_failures( $result );
+						$failures = $this->summarize_validation_failures( $result, $input_build['challenge_fields'] );
 						if ( $challenge_limited && $failures['total'] > 0 && 0 === $failures['other'] ) {
 							$validation['status']  = 'limited';
 							$validation['message'] = __( 'Standard Gravity Forms fields were checked, but the browser challenge could not be completed locally. reCAPTCHA or Turnstile verification requires a real browser token and was excluded.', 'site-assurance' );
@@ -758,6 +763,9 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 			$required   = ! empty( is_object( $field ) ? $field->isRequired : $this->array_value( $field, 'isRequired' ) );
 			$input_types[ $field_id ] = $input_type;
 			if ( ! $field_id || in_array( $type, array( 'html', 'section', 'page' ), true ) ) {
+				continue;
+			}
+			if ( $allow_cloud_file && SiteAssure_Gravity_Forms_Safety::payment_field( $type ) ) {
 				continue;
 			}
 
@@ -1046,25 +1054,33 @@ class SiteAssure_Form_Adapter_Gravity_Forms extends SiteAssure_Form_Adapter_Abst
 			: array( 'status' => 'critical', 'message' => __( 'The detected page loaded, but the expected Gravity Forms form was not found in its response.', 'site-assurance' ), 'url' => $url, 'body' => $body );
 	}
 
-	/** @param array $result Validation result. @return int */
-	private function summarize_validation_failures( $result ) {
-		$summary = array( 'total' => 0, 'challenge' => 0, 'other' => 0 );
-		$form    = isset( $result['form'] ) && is_array( $result['form'] ) ? $result['form'] : array();
-		foreach ( (array) $this->array_value( $form, 'fields', array() ) as $field ) {
-			$failed = is_object( $field ) ? ! empty( $field->failed_validation ) : ! empty( $this->array_value( $field, 'failed_validation', false ) );
-			if ( ! $failed ) {
+	/**
+	 * Classify failed fields using Gravity Forms' validation messages and form metadata.
+	 *
+	 * @param array $result Validation result.
+	 * @param int[] $challenge_fields Challenge field IDs from the form configuration.
+	 * @return array
+	 */
+	private function summarize_validation_failures( $result, $challenge_fields ) {
+		$failed_fields = array();
+		foreach ( array_keys( (array) ( $result['validation_messages'] ?? array() ) ) as $field_id ) {
+			$failed_fields[ $field_id ] = in_array( $field_id, $challenge_fields, true );
+		}
+
+		$form = isset( $result['form'] ) && is_array( $result['form'] ) ? $result['form'] : array();
+		foreach ( (array) $this->array_value( $form, 'fields', array() ) as $index => $field ) {
+			if ( ! $this->field_property( $field, 'failed_validation', false ) ) {
 				continue;
 			}
-			++$summary['total'];
-			$type       = is_object( $field ) && isset( $field->type ) ? sanitize_key( (string) $field->type ) : sanitize_key( (string) $this->array_value( $field, 'type', '' ) );
+			$field_id   = $this->field_property( $field, 'id', 0 );
+			$key        = is_scalar( $field_id ) && $field_id ? (string) $field_id : 'field:' . $index;
+			$type       = sanitize_key( (string) $this->field_property( $field, 'type' ) );
 			$input_type = SiteAssure_Gravity_Forms_Safety::field_input_type( $field );
-			if ( $this->is_challenge_field_type( $type, $input_type ) ) {
-				++$summary['challenge'];
-			} else {
-				++$summary['other'];
-			}
+			$failed_fields[ $key ] = ( $failed_fields[ $key ] ?? true ) && $this->is_challenge_field_type( $type, $input_type );
 		}
-		return $summary;
+
+		$total = count( $failed_fields );
+		return array( 'total' => $total, 'other' => $total - count( array_filter( $failed_fields ) ) );
 	}
 
 	/**

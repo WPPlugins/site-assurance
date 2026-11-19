@@ -3,7 +3,7 @@
  * Plugin Name: SiteAssure – Website, Form & Checkout Monitoring
  * Plugin URI:  https://www.wpsiteassure.com/
  * Description: Monitor critical pages, forms, protected functionality, plugin failures, WordPress mail, and WooCommerce payment gateways.
- * Version:     0.21.112
+ * Version:     0.22.05
  * Author:      WP Assist
  * Author URI:  https://www.wpassist.ca/
  * Text Domain: site-assurance
@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SITEASSURE_VERSION', '0.21.112' );
+define( 'SITEASSURE_VERSION', '0.22.05' );
 define( 'SITEASSURE_FILE', __FILE__ );
 define( 'SITEASSURE_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SITEASSURE_URL', plugin_dir_url( __FILE__ ) );
@@ -40,6 +40,7 @@ require_once SITEASSURE_DIR . 'includes/form-adapters/class-siteassure-form-adap
 require_once SITEASSURE_DIR . 'includes/form-adapters/class-siteassure-form-adapter-formidable.php';
 require_once SITEASSURE_DIR . 'includes/form-adapters/class-siteassure-form-adapter-elementor.php';
 require_once SITEASSURE_DIR . 'includes/form-adapters/class-siteassure-form-adapter-divi.php';
+require_once SITEASSURE_DIR . 'includes/form-adapters/class-siteassure-form-adapter-ninja-forms.php';
 require_once SITEASSURE_DIR . 'includes/class-siteassure-scanner.php';
 require_once SITEASSURE_DIR . 'includes/class-siteassure-form-auditor.php';
 require_once SITEASSURE_DIR . 'includes/class-siteassure-cloud.php';

@@ -1015,6 +1015,23 @@ class SiteAssure_Utils {
 		return ! empty( $parts['host'] ) && ! empty( $parts['scheme'] ) && empty( $parts['user'] ) && empty( $parts['pass'] ) ? $url : '';
 	}
 
+	/** Resolve a monitored page or form placement in the content's own language. */
+	public static function form_page_permalink( $post_id ) {
+		$post_id = absint( $post_id );
+		$url     = $post_id ? self::sanitize_monitor_url( get_permalink( $post_id ) ) : '';
+		if ( ! $url || false === has_filter( 'wpml_permalink' ) ) {
+			return $url;
+		}
+
+		$language = apply_filters( 'wpml_post_language_details', null, $post_id );
+		if ( ! is_array( $language ) || empty( $language['language_code'] ) ) {
+			return $url;
+		}
+
+		// Full resolution uses the translated slug as well as the language URL prefix.
+		return self::sanitize_monitor_url( apply_filters( 'wpml_permalink', $url, $language['language_code'], true ) ) ?: $url;
+	}
+
 	/** Validate an administrator-selected form page on this website. */
 	public static function sanitize_form_monitor_url( $url ) {
 		$url = self::sanitize_monitor_url( $url );

@@ -411,8 +411,9 @@ class SiteAssure_Challenge_Protection {
 			);
 		}
 
-		if ( $this->active_plugin_matches( array( 'gravityformsrecaptcha', 'gravity-forms-recaptcha' ) ) ) {
-			$integrations[] = $this->integration( 'gravity-recaptcha', 'Google reCAPTCHA v3', true, true, 'info', __( 'Gravity Forms reCAPTCHA Add-On', 'site-assurance' ), __( 'The Gravity Forms reCAPTCHA Add-On is active. Per-form opt-out settings are evaluated where available.', 'site-assurance' ) );
+		$gravity_recaptcha = $this->gravity_recaptcha_configuration();
+		if ( ! empty( $gravity_recaptcha['configured'] ) ) {
+			$integrations[] = $this->integration( 'gravity-recaptcha', $gravity_recaptcha['label'], true, true, 'info', __( 'Gravity Forms reCAPTCHA Add-On', 'site-assurance' ), __( 'The Gravity Forms reCAPTCHA Add-On settings were detected. SiteAssure checks the configured protection on each tracked form.', 'site-assurance' ) );
 		}
 		if ( $this->active_plugin_matches( array( 'gravityformsturnstile', 'gravity-forms-turnstile' ) ) ) {
 			$integrations[] = $this->integration( 'gravity-turnstile', 'Cloudflare Turnstile', true, true, 'info', __( 'Gravity Forms Turnstile Add-On', 'site-assurance' ), __( 'The Gravity Forms Turnstile Add-On is active. Turnstile fields are evaluated per form.', 'site-assurance' ) );
@@ -468,18 +469,7 @@ class SiteAssure_Challenge_Protection {
 				);
 			}
 		} elseif ( 'gravityforms' === $provider ) {
-			$fields = $this->array_value( $source, 'fields', array() );
-			foreach ( (array) $fields as $field ) {
-				$type = strtolower( (string) $this->array_value( $field, 'type', '' ) . ' ' . (string) $this->array_value( $field, 'inputType', '' ) );
-				if ( false !== strpos( $type, 'turnstile' ) ) {
-					$protections[] = $this->form_protection( 'turnstile', 'Cloudflare Turnstile', 'Gravity Forms', 'pass', __( 'A Gravity Forms Turnstile field was found in this form.', 'site-assurance' ) );
-				} elseif ( false !== strpos( $type, 'captcha' ) || false !== strpos( $type, 'recaptcha' ) ) {
-					$protections[] = $this->form_protection( 'recaptcha', 'Google reCAPTCHA', 'Gravity Forms', 'pass', __( 'A Gravity Forms reCAPTCHA field was found in this form.', 'site-assurance' ) );
-				}
-			}
-			if ( $this->active_plugin_matches( array( 'gravityformsrecaptcha', 'gravity-forms-recaptcha' ) ) && ! $this->gravity_recaptcha_disabled( $source ) ) {
-				$protections[] = $this->form_protection( 'recaptcha', 'Google reCAPTCHA v3', 'Gravity Forms reCAPTCHA Add-On', 'info', __( 'The site-level Gravity Forms reCAPTCHA Add-On is active. Frontend inspection is used to confirm this form receives the integration.', 'site-assurance' ) );
-			}
+			$protections = $this->gravity_form_protections( $source );
 		} elseif ( 'formidable' === $provider ) {
 			$fields = $this->array_value( $source, 'fields', array() );
 			$has_captcha = false;
@@ -712,9 +702,96 @@ class SiteAssure_Challenge_Protection {
 		return isset( $aliases[ $provider ] ) ? $aliases[ $provider ] : array();
 	}
 
-	/** @param mixed $source Gravity Forms form data. @return bool */
-	private function gravity_recaptcha_disabled( $source ) {
-		return $this->option_key_truthy(
+	/** Read the official add-on settings without initializing its verification API. */
+	private function gravity_recaptcha_configuration() {
+		if ( ! function_exists( 'gf_recaptcha' ) ) {
+			return array();
+		}
+
+		try {
+			$addon = gf_recaptcha();
+			if ( ! is_object( $addon ) || ! is_callable( array( $addon, 'get_plugin_settings' ) ) ) {
+				return array();
+			}
+			$settings = $addon->get_plugin_settings();
+			if ( ! is_array( $settings ) ) {
+				return array();
+			}
+			$mode           = $settings['connection_type'] ?? 'classic';
+			$manages_fields = is_callable( array( $addon, 'maybe_adjust_form_fields' ) );
+			$checkbox       = false;
+			if ( 'v2' === $mode ) {
+				$label      = __( 'Google reCAPTCHA v2', 'site-assurance' );
+				$configured = ! empty( $settings['site_key_v2'] ) && ! empty( $settings['secret_key_v2'] );
+			} elseif ( 'enterprise' === $mode ) {
+				$label      = __( 'Google reCAPTCHA Enterprise', 'site-assurance' );
+				$checkbox   = is_callable( array( $addon, 'has_enterprise_checkbox_key' ) ) && $addon->has_enterprise_checkbox_key();
+				$configured = ! empty( $settings['access_token'] ) && is_callable( array( $addon, 'enterprise_keys_configured' ) ) && $addon->enterprise_keys_configured();
+			} else {
+				$label      = __( 'Google reCAPTCHA v3', 'site-assurance' );
+				$key_status = $settings['recaptcha_keys_status_v3'] ?? ( $manages_fields ? '0' : '1' );
+				$configured = ! empty( $settings['site_key_v3'] ) && ! empty( $settings['secret_key_v3'] ) && '1' === (string) $key_status;
+			}
+
+			return array(
+				'mode'                => $mode,
+				'label'               => $label,
+				'configured'          => $configured,
+				'manages_fields'      => $manages_fields,
+				'enterprise_checkbox' => $checkbox,
+				'score_configured'    => 'v2' !== $mode && ! $checkbox && $configured,
+				'enabled_by_default'  => '0' !== (string) ( $settings['global'] ?? '1' ),
+			);
+		} catch ( Throwable $error ) {
+			// A partially loaded add-on cannot establish a second integration.
+			return array();
+		}
+	}
+
+	/** Report the challenge fields and score integration used by this form. */
+	private function gravity_form_protections( $source ) {
+		$protections = array();
+		$recaptcha   = $this->gravity_recaptcha_configuration();
+		foreach ( (array) $this->array_value( $source, 'fields', array() ) as $field ) {
+			$field_type = strtolower( (string) $this->array_value( $field, 'type', '' ) );
+			$type       = $field_type . ' ' . strtolower( (string) $this->array_value( $field, 'inputType', '' ) );
+			$captcha    = $this->array_value( $field, 'captchaType', '' );
+			$v2_field   = 'captcha' === $field_type && ( empty( $captcha ) || 'captcha' === $captcha );
+			$checkbox   = 'recaptcha_checkbox' === $field_type;
+
+			// The add-on removes saved fields for the other connection types before rendering.
+			if ( ! empty( $recaptcha['manages_fields'] ) &&
+				( ( $v2_field && 'v2' !== $recaptcha['mode'] ) || ( $checkbox && ! $recaptcha['enterprise_checkbox'] ) ) ) {
+				continue;
+			}
+			if ( false !== strpos( $type, 'turnstile' ) ) {
+				$protections[] = $this->form_protection( 'turnstile', 'Cloudflare Turnstile', 'Gravity Forms', 'pass', __( 'A Gravity Forms Turnstile field was found in this form.', 'site-assurance' ) );
+			} elseif ( false !== strpos( $type, 'captcha' ) ) {
+				$label = $checkbox ? __( 'Google reCAPTCHA Enterprise', 'site-assurance' ) : __( 'Google reCAPTCHA', 'site-assurance' );
+				if ( $v2_field ) {
+					$label = __( 'Google reCAPTCHA v2', 'site-assurance' );
+				}
+				$protections[] = $this->form_protection( 'recaptcha', $label, 'Gravity Forms', 'pass', __( 'A Gravity Forms reCAPTCHA field was found in this form.', 'site-assurance' ) );
+			}
+		}
+		if ( ! empty( $recaptcha['score_configured'] ) && $this->gravity_recaptcha_enabled_for_form( $source, $recaptcha['enabled_by_default'] ) ) {
+			$protections[] = $this->form_protection( 'recaptcha', $recaptcha['label'], 'Gravity Forms reCAPTCHA Add-On', 'info', __( 'Score-based reCAPTCHA is enabled for this Gravity Forms form.', 'site-assurance' ) );
+		}
+		return $protections;
+	}
+
+	/** Account for the current opt-in, the older opt-out and the site default. */
+	private function gravity_recaptcha_enabled_for_form( $source, $enabled_by_default ) {
+		$settings = $this->array_value( $source, 'gravityformsrecaptcha', array() );
+		$enabled  = $this->array_value( $settings, 'enable-recaptchav3', null );
+		if ( null !== $enabled ) {
+			return '1' === (string) $enabled;
+		}
+		$disabled = $this->array_value( $settings, 'disable-recaptchav3', null );
+		if ( null !== $disabled ) {
+			return '1' !== (string) $disabled;
+		}
+		return $enabled_by_default && ! $this->option_key_truthy(
 			$source,
 			array( 'disable_recaptcha', 'disableRecaptcha', 'disable_recaptcha_v3', 'disable reCAPTCHA v3' )
 		);

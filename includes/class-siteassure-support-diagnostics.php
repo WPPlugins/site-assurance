@@ -101,15 +101,24 @@ class SiteAssure_Support_Diagnostics {
 		}
 
 		if ( is_callable( array( 'GFAPI', 'get_forms' ) ) ) foreach ( (array) GFAPI::get_forms() as $form ) if ( is_array( $form ) && ! empty( $form['id'] ) ) $native[ 'gravityforms:' . absint( $form['id'] ) ] = $form;
+		if ( function_exists( 'Ninja_Forms' ) ) foreach ( array_slice( (array) Ninja_Forms()->form()->get_forms(), 0, 200 ) as $listed ) {
+			$id = absint( $listed->get_id() );
+			if ( ! $id ) continue;
+			$form = Ninja_Forms()->form( $id ); $model = $form->get(); $fields = array();
+			foreach ( array_slice( (array) $form->get_fields(), 0, 100 ) as $field ) $fields[] = array( 'id' => absint( $field->get_id() ), 'type' => sanitize_key( $field->get_setting( 'type' ) ), 'required' => (bool) $field->get_setting( 'required' ) );
+			$limit = $model->get_setting( 'sub_limit_number' );
+			$native_meta[ 'ninjaforms:' . $id ] = array( 'name' => self::text( $model->get_setting( 'title' ) ), 'fields' => $fields,
+				'configuration' => array( 'login_required' => filter_var( $model->get_setting( 'logged_in' ), FILTER_VALIDATE_BOOLEAN ), 'submission_limit' => is_numeric( $limit ) && (float) $limit > 0 ? (float) $limit : null ) );
+		}
 		$selected = array();
-		foreach ( (array) ( $settings['tracked_forms'] ?? array() ) as $key ) if ( is_string( $key ) && preg_match( '/^(cf7|wpforms|gravityforms|formidable|elementor|divi):[A-Za-z0-9_-]{1,100}$/D', $key ) ) $selected[ $key ] = true;
+		foreach ( (array) ( $settings['tracked_forms'] ?? array() ) as $key ) if ( is_string( $key ) && preg_match( '/^(cf7|wpforms|gravityforms|formidable|elementor|divi|ninjaforms):[A-Za-z0-9_-]{1,100}$/D', $key ) ) $selected[ $key ] = true;
 		if ( ! $selected ) foreach ( (array) ( $settings['tracked_cf7_forms'] ?? array() ) as $id ) if ( absint( $id ) ) $selected[ 'cf7:' . absint( $id ) ] = true;
 		$keys = array_unique( array_merge( array_keys( $selected ), array_keys( $baseline ), array_keys( $runtime ), array_keys( $native ), array_keys( $native_meta ) ) );
 		foreach ( $map as $provider => $forms ) foreach ( (array) $forms as $id => $unused ) $keys[] = sanitize_key( $provider ) . ':' . strtolower( (string) $id );
 		$result = array();
 		$placement_budget = 500;
 		foreach ( array_slice( array_unique( $keys ), 0, 200 ) as $key ) {
-			if ( ! is_string( $key ) || ! preg_match( '/^(cf7|wpforms|gravityforms|formidable|elementor|divi):([A-Za-z0-9_-]{1,100})$/', $key, $parts ) ) continue;
+			if ( ! is_string( $key ) || ! preg_match( '/^(cf7|wpforms|gravityforms|formidable|elementor|divi|ninjaforms):([A-Za-z0-9_-]{1,100})$/', $key, $parts ) ) continue;
 			$row = array( 'key' => $key, 'provider' => $parts[1], 'form_id' => $parts[2], 'tracked' => isset( $selected[ $key ] ),
 				'name' => self::text( $native[ $key ]['title'] ?? $native_meta[ $key ]['name'] ?? $baseline[ $key ]['title'] ?? '' ), 'placements' => array() );
 			foreach ( array_slice( (array) ( $map[ $parts[1] ][ $parts[2] ] ?? array() ), 0, min( 50, $placement_budget ) ) as $placement ) { $row['placements'][] = array( 'page_id' => absint( $placement['id'] ?? 0 ), 'url' => self::url( $placement['url'] ?? '' ), 'template' => ! empty( $placement['is_template'] ) ); --$placement_budget; }
@@ -121,7 +130,7 @@ class SiteAssure_Support_Diagnostics {
 			$row['local_validation']['validation_errors'] = array();
 			foreach ( array_slice( (array) ( $trace['validation_errors'] ?? array() ), 0, 20 ) as $error ) $row['local_validation']['validation_errors'][] = self::pick( (array) $error, array( 'field_id', 'message' ) );
 			$row['native_configuration_available'] = isset( $native[ $key ] ) || isset( $native_meta[ $key ] );
-			if ( isset( $native_meta[ $key ] ) ) $row['configuration'] = array( 'fields' => $native_meta[ $key ]['fields'] );
+			if ( isset( $native_meta[ $key ] ) ) $row['configuration'] = array_merge( $native_meta[ $key ]['configuration'] ?? array(), array( 'fields' => $native_meta[ $key ]['fields'] ) );
 			if ( isset( $native[ $key ] ) ) {
 				$form = $native[ $key ]; $row['configuration'] = self::pick( $form, array( 'is_active', 'enableHoneypot', 'enableSubmitSpeedCheck', 'honeypotAction' ) );
 				$row['configuration']['fields'] = array();

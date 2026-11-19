@@ -673,7 +673,7 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 					'id'          => absint( $post->ID ),
 					'title'       => sanitize_text_field( $post->post_title ),
 					'type'        => sanitize_key( $post->post_type ),
-					'url'         => 'elementor_library' === $post->post_type ? '' : esc_url_raw( get_permalink( $post->ID ) ),
+					'url'         => 'elementor_library' === $post->post_type ? '' : SiteAssure_Utils::form_page_permalink( $post->ID ),
 					'is_template' => 'elementor_library' === $post->post_type,
 				);
 			}
@@ -777,7 +777,7 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 			'id'          => absint( $post->ID ),
 			'title'       => sanitize_text_field( $post->post_title ),
 			'type'        => sanitize_key( $post->post_type ),
-			'url'         => 'elementor_library' === $post->post_type ? '' : esc_url_raw( get_permalink( $post->ID ) ),
+			'url'         => 'elementor_library' === $post->post_type ? '' : SiteAssure_Utils::form_page_permalink( $post->ID ),
 			'is_template' => 'elementor_library' === $post->post_type,
 		);
 	}

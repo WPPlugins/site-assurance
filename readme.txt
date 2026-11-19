@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.21.112
+Stable tag: 0.22.05
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,7 +20,7 @@ SiteAssure monitors WordPress functions that support enquiries and sales. Local 
 * Protected plugins and business functionality, including payment, mail, booking, membership and page-builder dependencies.
 * Critical-page publication, availability, content baselines and supported builder-markup checks.
 * Form inventory, configuration, frontend presence and real submission outcomes, without retaining submitted field values.
-* Contact Form 7, WPForms, Gravity Forms, Formidable Forms, Elementor Pro Forms and Divi Contact Forms integrations. Local validation and mail-handoff coverage vary by provider.
+* Contact Form 7, WPForms, Gravity Forms, Formidable Forms, Elementor Pro Forms, Divi Contact Forms and Ninja Forms integrations. Local validation and mail-handoff coverage vary by provider.
 * WooCommerce gateway registration, availability and expected-gateway monitoring.
 * Plugin, theme, core, selected settings and user-access change history, with incident timelines and recoveries.
 * Post-update checks and confirmation of update-associated fatal errors or unexpected plugin inactivity.
@@ -99,6 +99,32 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.22.05 =
+* Support native Ninja Forms reCAPTCHA v2 and v3 during signed cloud tests using an authenticated private browser render and request-scoped CAPTCHA isolation. Requires VPS runner 0.9.28 or newer.
+* Identify unsupported repeating fields and other challenge providers separately, and refresh Ninja Forms test eligibility after replacing an earlier ZIP of this release.
+* Include Ninja Forms field types and restriction flags in privacy-safe support diagnostics.
+* Read Ninja Forms restrictions from the fully loaded form model and distinguish login requirements from submission limits when checking automated test eligibility.
+* Refresh Ninja Forms eligibility in the cloud after replacing an earlier ZIP of this release.
+* Resolve monitored page permalinks in their WPML language so translated pages keep separate URLs and avoid false permalink change alerts.
+* Refresh cloud page definitions after updating to correct earlier language-based permalink observations.
+* Read the Gravity Forms reCAPTCHA connection type and per-form settings to prevent false duplicate protection warnings for v2 checkboxes.
+
+= 0.22.04 =
+* Resolve form placement URLs in the page's own language on WPML sites so local checks can find forms on translated pages.
+
+= 0.22.03 =
+* Report CAPTCHA-only Gravity Forms validation results as a partial local check and continue the intercepted notification handoff check.
+
+= 0.22.02 =
+* Recognize the current Gravity Forms reCAPTCHA add-on during controlled form tests.
+* Use native field values once in local Gravity Forms validation so email and confirmation fields receive strings.
+
+= 0.22.01 =
+* Added Ninja Forms discovery, protected plugin detection, presence monitoring and VPS controlled tests. Native conditional logic, multi-page navigation and compatible local file uploads are supported. Controlled tests exclude payment actions and other external actions.
+* Detects permalink changes for monitored WordPress pages and lets customers accept a verified new URL while retaining the monitor history.
+* Support the official Gravity Forms reCAPTCHA add-on during controlled testing and isolate registered payment and user registration feeds.
+* Distinguish sites without feed-based Gravity Forms add-ons from failures to inspect a configured feed.
 
 = 0.21.112 =
 * Follow navigation from pages linked by the homepage so form discovery can reach pages listed in translated menus.

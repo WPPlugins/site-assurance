@@ -1337,6 +1337,7 @@ class SiteAssure_Capabilities {
 				'woocommerce/woocommerce.php',
 				'contact-form-7/wp-contact-form-7.php',
 				'gravityforms/gravityforms.php',
+				'ninja-forms/ninja-forms.php',
 				'formidable/formidable.php',
 				'formidable-pro/formidable-pro.php',
 				'wpforms-lite/wpforms.php',
