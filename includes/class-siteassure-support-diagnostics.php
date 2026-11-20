@@ -46,6 +46,12 @@ class SiteAssure_Support_Diagnostics {
 			foreach ( array_slice( get_plugins(), 0, 250, true ) as $file => $plugin ) $plugins[] = array( 'file' => sanitize_text_field( $file ), 'name' => self::text( $plugin['Name'] ?? '' ), 'version' => self::text( $plugin['Version'] ?? '' ), 'active' => in_array( $file, $active, true ) );
 			return $plugins;
 		} );
+		$result['mail'] = $this->section( 'mail', static function() { return class_exists( 'SiteAssure_Mail_Assurance' ) ? SiteAssure_Mail_Assurance::evidence( (array) get_option( 'siteassure_mail_runtime', array() ) ) : array(); } );
+		$result['php_errors'] = $this->section( 'php_errors', function() {
+			if ( ! class_exists( 'SiteAssure_Fatal_Impact' ) ) { return array(); }
+			return array( 'policy' => 'impact-v2', 'groups' => array_values( SiteAssure_Fatal_Impact::groups() ),
+				'events' => $this->cloud->fatal_event_evidence( $this->logger->get_events_by_type( 'fatal_error', 100 ) ) );
+		} );
 		$result['forms'] = $this->section( 'forms', function () use ( $settings ) { return $this->forms( $settings ); } );
 		$result['discovery'] = $this->section( 'discovery', function () { return $this->discovery(); } );
 		$result['scans'] = $this->section( 'scans', function () {

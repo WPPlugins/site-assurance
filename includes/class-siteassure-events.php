@@ -851,7 +851,7 @@ class SiteAssure_Events {
 		$protected = $plugin ? $this->capabilities->is_protected_plugin( $plugin ) : false;
 		$signature = SiteAssure_Utils::fingerprint( array( $file, isset( $error['line'] ) ? $error['line'] : 0,
 			preg_split( '/\s+Stack trace:/i', $message, 2 )[0] ) );
-		$confirmation = class_exists( 'SiteAssure_Fatal_Assurance' ) ? SiteAssure_Fatal_Assurance::capture( $signature ) : array();
+		$confirmation = class_exists( 'SiteAssure_Fatal_Impact' ) ? SiteAssure_Fatal_Impact::capture( $signature ) : ( class_exists( 'SiteAssure_Fatal_Assurance' ) ? SiteAssure_Fatal_Assurance::capture( $signature ) : array() );
 
 		$recorded = $this->logger->log_event(
 			'fatal_error',
@@ -873,6 +873,10 @@ class SiteAssure_Events {
 			$fingerprint
 		);
 
+		if ( class_exists( 'SiteAssure_Fatal_Impact' ) ) {
+			if ( ! wp_next_scheduled( 'siteassure_fatal_impact_report' ) ) { wp_schedule_single_event( time() + 5, 'siteassure_fatal_impact_report' ); }
+			return;
+		}
 		// Update-associated occurrences are delivered only after confirmation.
 		if ( $confirmation && false !== $recorded ) { return; }
 		$this->notifier->queue_immediate_alert(

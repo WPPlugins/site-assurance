@@ -364,6 +364,11 @@ class SiteAssure_Scanner {
 		}
 
 		$recent_fatals = $this->get_recent_fatal_events();
+		if ( class_exists( 'SiteAssure_Fatal_Impact' ) ) {
+			$assessment = SiteAssure_Fatal_Impact::assessment( $recent_fatals );
+			$checks[] = $this->check( 'recent_fatal_errors', 'plugins', $assessment['status'], $assessment['title'], $assessment['message'], $assessment['details'] );
+			return $checks;
+		}
 		if ( class_exists( 'SiteAssure_Fatal_Assurance' ) ) { $recent_fatals = SiteAssure_Fatal_Assurance::reconcile_events( $recent_fatals ); }
 		$groups = class_exists( 'SiteAssure_Fatal_Assurance' ) ? SiteAssure_Fatal_Assurance::groups( $recent_fatals ) : array();
 		$actionable = array(); $evidence_events = array(); $pending = false; $normal = false;
@@ -1625,11 +1630,11 @@ class SiteAssure_Scanner {
 	public function refresh_wordpress_mail_assurance() {
 		$previous = $this->logger->get_latest_scan();
 		$fresh = $this->check_wordpress_mail();
-		if ( empty( $previous['checks'] ) || 'pass' !== $fresh['status'] ) {
+		if ( empty( $previous['checks'] ) ) {
 			return null;
 		}
 		$old = array_values( array_filter( $previous['checks'], static function( $check ) { return 'wordpress_mail_health' === $check['id']; } ) );
-		if ( 'critical' !== ( $old[0]['status'] ?? '' ) ) {
+		if ( ! $old || ( $old[0]['status'] === $fresh['status'] && ( $old[0]['details'] ?? array() ) === ( $fresh['details'] ?? array() ) ) ) {
 			return null;
 		}
 		$source = 'wordpress_mail_recovery';
@@ -1672,6 +1677,23 @@ class SiteAssure_Scanner {
 	private function check_wordpress_mail() {
 		$runtime = $this->form_auditor->get_mail_runtime();
 		$title = __( 'WordPress mail processing', 'site-assurance' );
+		if ( class_exists( 'SiteAssure_Mail_Assurance' ) ) {
+			$details = SiteAssure_Mail_Assurance::evidence( $runtime );
+			$failure = $runtime['current_failure'] ?? null;
+			if ( $failure ) {
+				$config = 'recipient_configuration' === $failure['category'];
+				$message = $failure['error'];
+				$source = $failure['form_key'] ?? ( $failure['component'] ?? 'unknown' );
+				if ( 'unknown' !== $source ) { $message .= ' ' . sprintf( __( 'Source: %s.', 'site-assurance' ), $source ); }
+				if ( ! empty( $failure['action_id'] ) ) { $message .= ' ' . sprintf( __( 'Notification action: %s.', 'site-assurance' ), $failure['action_id'] ); }
+				if ( ! empty( $failure['failed_at'] ) ) { $message .= ' ' . sprintf( __( 'Failed at: %s UTC.', 'site-assurance' ), gmdate( 'Y-m-d H:i:s', $failure['failed_at'] ) ); }
+				if ( isset( $failure['count_24h'] ) ) { $message .= ' ' . sprintf( __( 'Occurrences in 24 hours: %d.', 'site-assurance' ), $failure['count_24h'] ); }
+				$message .= ' ' . ( $config ? __( 'Review this notification’s recipient configuration. Other WordPress emails may still work.', 'site-assurance' ) : __( 'The configured mail transport rejected an email. Local alerts may also be affected.', 'site-assurance' ) );
+				return $this->check( 'wordpress_mail_health', 'forms', $failure['severity'], $config ? __( 'Email notification configuration needs attention', 'site-assurance' ) : __( 'WordPress mail processing failure', 'site-assurance' ), $message, $details );
+			}
+			if ( $runtime['last_success_at'] && ! in_array( $runtime['last_status'], array( 'warning', 'critical' ), true ) ) { return $this->check( 'wordpress_mail_health', 'forms', 'pass', $title, __( 'WordPress accepted a recent email. No unresolved observed mail failure remains.', 'site-assurance' ), $details ); }
+		}
+
 		if ( 'critical' === $runtime['last_status'] ) {
 			$error = $runtime['last_error'] ?: __( 'The latest recorded WordPress mail attempt failed.', 'site-assurance' );
 			return $this->check( 'wordpress_mail_health', 'forms', 'critical', __( 'WordPress mail processing failure', 'site-assurance' ), sprintf( /* translators: %s: WordPress mail error. */ __( '%s Local SiteAssure email alerts may also fail until WordPress mail recovers.', 'site-assurance' ), $error ) );
@@ -2240,12 +2262,14 @@ class SiteAssure_Scanner {
 	 * @return array
 	 */
 	private function get_recent_fatal_events() {
-		$events = $this->logger->get_events( 100, 'critical' );
+		$events = method_exists( $this->logger, 'get_events_by_type' ) ? $this->logger->get_events_by_type( 'fatal_error', 250 ) : $this->logger->get_events( 100, 'critical' );
 		$cutoff = time() - DAY_IN_SECONDS;
+		$confirmed = array();
+		if ( class_exists( 'SiteAssure_Fatal_Impact' ) ) { foreach ( SiteAssure_Fatal_Impact::groups() as $group ) { if ( 'confirmed' === $group['state'] ) { $confirmed[ $group['id'] ] = true; } } }
 
-		return array_values( array_filter( $events, function( $event ) use ( $cutoff ) {
+		return array_values( array_filter( $events, function( $event ) use ( $cutoff, $confirmed ) {
 			$at = class_exists( 'SiteAssure_Fatal_Assurance' ) ? SiteAssure_Fatal_Assurance::event_timestamp( $event ) : mysql2date( 'U', $event['created_at'], false );
-			return 'fatal_error' === $event['event_type'] && $at >= $cutoff && $at <= time();
+			return 'fatal_error' === $event['event_type'] && $at <= time() && ( $at >= $cutoff || isset( $confirmed[ $event['context']['fatal_group_id'] ?? '' ] ) );
 		} ) );
 	}
 

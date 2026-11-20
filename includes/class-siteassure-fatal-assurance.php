@@ -175,7 +175,7 @@ class SiteAssure_Fatal_Assurance {
 		return self::save_option( self::option_name( $id ), $expected, $replacement );
 	}
 
-	private static function save_option( $name, $expected, $replacement ) {
+	public static function save_option( $name, $expected, $replacement ) {
 		global $wpdb;
 		if ( null === $expected ) { return add_option( $name, $replacement, '', false ); }
 		$changed = $wpdb->query( $wpdb->prepare(
@@ -309,7 +309,7 @@ class SiteAssure_Fatal_Assurance {
 	}
 
 	/** Follow only public same-site redirects, with a fresh cache bypass each time. */
-	private static function public_response( $url, $deadline ) {
+	public static function public_response( $url, $deadline ) {
 		for ( $redirect = 0; $redirect <= 5; ++$redirect ) {
 			$remaining = $deadline - microtime( true );
 			if ( $remaining < 1 ) { return new WP_Error( 'fatal_verification_timeout', 'The public verification time budget was exhausted.' ); }

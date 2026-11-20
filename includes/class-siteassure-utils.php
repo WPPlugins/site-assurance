@@ -1228,6 +1228,11 @@ class SiteAssure_Utils {
 	 * @return void
 	 */
 	private static function update_internal_mail_health( $sent, $source, $error = '' ) {
+		if ( class_exists( 'SiteAssure_Mail_Assurance' ) ) {
+			$context = SiteAssure_Mail_Assurance::context( array( 'source' => sanitize_key( $source ) ) );
+			if ( $sent ) { SiteAssure_Mail_Assurance::success( $context, false ); } else { SiteAssure_Mail_Assurance::failure( $error ?: __( 'WordPress could not hand the message to its configured mail transport.', 'site-assurance' ), $context, false ); }
+			return;
+		}
 		$runtime = get_option( 'siteassure_mail_runtime', array() );
 		$runtime = wp_parse_args(
 			is_array( $runtime ) ? $runtime : array(),
@@ -1285,6 +1290,9 @@ class SiteAssure_Utils {
 		$runtime = get_option( 'siteassure_mail_runtime', array() );
 		if ( self::mail_failure_timestamp( $runtime ) !== $failure_at ) {
 			return;
+		}
+		if ( class_exists( 'SiteAssure_Mail_Assurance' ) && ! empty( $runtime['active_failures'] ) ) {
+			SiteAssure_Mail_Assurance::success( array( 'source' => 'cloud_verified' ), false, $attempted_at ); return;
 		}
 		$next = $runtime;
 		$next['last_success_at'] = wp_date( 'Y-m-d H:i:s', $attempted_at );

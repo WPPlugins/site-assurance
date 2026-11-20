@@ -513,7 +513,8 @@ class SiteAssure_Notifier {
 
 		delete_option( 'siteassure_queued_alerts' );
 		foreach ( $queue as $alert ) {
-			if ( class_exists( 'SiteAssure_Fatal_Assurance' ) ) { $alert['issues'] = SiteAssure_Fatal_Assurance::filter_queued_alert( $alert ); }
+			if ( class_exists( 'SiteAssure_Fatal_Impact' ) ) { $alert['issues'] = SiteAssure_Fatal_Impact::filter_queued_alert( $alert ); }
+			elseif ( class_exists( 'SiteAssure_Fatal_Assurance' ) ) { $alert['issues'] = SiteAssure_Fatal_Assurance::filter_queued_alert( $alert ); }
 			if ( empty( $alert['heading'] ) || empty( $alert['issues'] ) ) {
 				continue;
 			}

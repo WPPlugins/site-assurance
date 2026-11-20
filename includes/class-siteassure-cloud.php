@@ -3151,7 +3151,7 @@ class SiteAssure_Cloud {
 					$result = $this->apply_cloud_permalink_structure( $command_payload );
 					break;
 				}
-				if ( 'confirm_update_fatal' === $operation ) {
+				if ( in_array( $operation, array( 'confirm_update_fatal', 'confirm_fatal_impact' ), true ) ) {
 					$credentials = $this->get_credentials();
 					$result = empty( $credentials['site_id'] ) || ( $command_payload['site_id'] ?? '' ) !== $credentials['site_id']
 						? new WP_Error( 'fatal_confirmation_site_invalid', __( 'The fatal confirmation belongs to another website.', 'site-assurance' ) )
@@ -3174,7 +3174,7 @@ class SiteAssure_Cloud {
 		$include_command_result = 'run_scan' === $command_type
 			|| ( 'sync_forms' === $command_type && in_array( $command_operation, array( 'update_inactivity_days', 'reset_inactivity_timer' ), true ) )
 			|| ( 'heartbeat' === $command_type && 'probe_public_access' === $command_operation )
-			|| ( 'sync_remote_monitors' === $command_type && in_array( $command_operation, array( 'accept_content_baseline', 'accept_permalink_structure', 'confirm_update_fatal' ), true ) );
+			|| ( 'sync_remote_monitors' === $command_type && in_array( $command_operation, array( 'accept_content_baseline', 'accept_permalink_structure', 'confirm_update_fatal', 'confirm_fatal_impact' ), true ) );
 		if ( is_wp_error( $result ) ) {
 			$payload = array(
 				'status' => 'failed',
@@ -4110,7 +4110,7 @@ class SiteAssure_Cloud {
 					'message'        => SiteAssure_Utils::sanitize_mail_error( isset( $check['message'] ) ? $check['message'] : '' ),
 				)
 			);
-			if ( 'RECENT_FATAL_ERRORS' === $code && 1 === count( isset( $details['events'] ) ? (array) $details['events'] : array() ) ) {
+			if ( 'RECENT_FATAL_ERRORS' === $code && 'impact-v2' !== ( $details['fatal_policy'] ?? '' ) && 1 === count( isset( $details['events'] ) ? (array) $details['events'] : array() ) ) {
 				$fatal_event  = reset( $details['events'] );
 				$fatal_title = is_array( $fatal_event ) && ! empty( $fatal_event['title'] ) ? SiteAssure_Utils::sanitize_mail_error( $fatal_event['title'] ) : '';
 				if ( $fatal_title ) {
@@ -4155,7 +4155,7 @@ class SiteAssure_Cloud {
 	}
 
 	/** Preserve occurrence identity and a diagnostic excerpt without transmitting the stack trace or server path. */
-	private function fatal_event_evidence( $events ) {
+	public function fatal_event_evidence( $events ) {
 		$result = array();
 		foreach ( (array) $events as $event ) {
 			$context = (array) ( $event['context'] ?? array() );
@@ -4177,6 +4177,9 @@ class SiteAssure_Cloud {
 					'file'            => preg_match( '~^[\w./-]{1,300}$~', $file ) ? $file : '',
 					'line'            => absint( $context['line'] ?? 0 ),
 					'update_group_id' => sanitize_key( $context['update_group_id'] ?? '' ),
+					'fatal_group_id' => sanitize_key( $context['fatal_group_id'] ?? '' ),
+					'request_kind' => sanitize_key( $context['request_kind'] ?? 'unknown' ),
+					'request_method' => sanitize_key( $context['request_method'] ?? 'unknown' ),
 				),
 			);
 		}

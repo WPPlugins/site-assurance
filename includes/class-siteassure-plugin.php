@@ -91,7 +91,7 @@ class SiteAssure_Plugin {
 		$this->notifier->set_cloud( $this->cloud );
 		$this->form_discovery = new SiteAssure_Form_Discovery( $this->form_auditor, $this->notifier, $this->cloud );
 		$this->form_discovery->register();
-		$this->fatal_assurance = new SiteAssure_Fatal_Assurance( $this->scanner, $this->notifier, $this->cloud );
+		$this->fatal_assurance = new SiteAssure_Fatal_Impact( $this->scanner, $this->notifier, $this->cloud );
 		$this->fatal_assurance->register();
 
 		$this->notifier->register();
@@ -470,6 +470,7 @@ class SiteAssure_Plugin {
 	/** Publish the current mail health through the normal scan and incident flow. */
 	public function mail_recovery_check() {
 		$scan = $this->scanner->refresh_wordpress_mail_assurance();
+		if ( $scan ) { $this->notifier->maybe_send_scan_alert( $scan ); }
 		if ( ! empty( $scan['changes']['resolved'] ) ) {
 			$this->notifier->send_recovery_alert( $scan['changes']['resolved'], 'wordpress_mail' );
 		}

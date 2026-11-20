@@ -63,6 +63,8 @@ class SiteAssure_Activator {
 		wp_clear_scheduled_hook( 'siteassure_post_update_assurance' );
 		wp_unschedule_hook( 'siteassure_fatal_confirmation' );
 		wp_clear_scheduled_hook( 'siteassure_fatal_report' );
+		wp_unschedule_hook( 'siteassure_fatal_impact_confirmation' );
+		wp_clear_scheduled_hook( 'siteassure_fatal_impact_report' );
 		wp_clear_scheduled_hook( 'siteassure_targeted_assurance' );
 		wp_clear_scheduled_hook( 'siteassure_cloud_heartbeat' );
 		wp_clear_scheduled_hook( 'siteassure_cloud_notifications_soon' );

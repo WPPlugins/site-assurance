@@ -147,6 +147,7 @@ class SiteAssure_Form_Auditor {
 	 * @var array
 	 */
 	private $provider_mail_context = array();
+	private $mail_action_context = array();
 
 	/**
 	 * Per-request frontend response cache keyed by form placement URL.
@@ -210,6 +211,8 @@ class SiteAssure_Form_Auditor {
 		add_action( 'wp_ajax_siteassure_form_location_discovery_batch', array( $this, 'ajax_run_form_location_discovery_batch' ) );
 		add_action( 'wpcf7_before_send_mail', array( $this, 'begin_cf7_real_submission' ), 1, 3 );
 		add_filter( 'wpcf7_submission_result', array( $this, 'record_cf7_submission_result' ), 100, 2 );
+		add_filter( 'ninja_forms_run_action_settings', array( $this, 'observe_ninja_mail_action' ), PHP_INT_MAX, 2 );
+		add_action( 'ninja_forms_after_submission', array( $this, 'clear_mail_action_context' ), PHP_INT_MAX );
 		add_action( 'wp_mail_succeeded', array( $this, 'record_mail_success' ), 100, 1 );
 		add_action( 'wp_mail_failed', array( $this, 'record_mail_failure' ), 100, 1 );
 		add_action( 'siteassure_run_form_assurance', array( $this, 'run_change_triggered_assurance' ) );
@@ -3883,7 +3886,7 @@ class SiteAssure_Form_Auditor {
 	 * @return array
 	 */
 	public function get_mail_runtime() {
-		$runtime = get_option( 'siteassure_mail_runtime', array() );
+		$runtime = class_exists( 'SiteAssure_Mail_Assurance' ) ? SiteAssure_Mail_Assurance::runtime() : get_option( 'siteassure_mail_runtime', array() );
 
 		return wp_parse_args(
 			is_array( $runtime ) ? $runtime : array(),
@@ -4962,6 +4965,20 @@ class SiteAssure_Form_Auditor {
 	 * @param array $mail_data WordPress mail data.
 	 * @return void
 	 */
+	/** Observe IDs only; provider settings and recipient values are returned unchanged. */
+	public function observe_ninja_mail_action( $settings, $form_id ) {
+		$this->mail_action_context = array();
+		if ( is_array( $settings ) && 'email' === ( $settings['type'] ?? '' ) ) {
+			$this->mail_action_context = array( 'provider' => 'ninjaforms', 'form_id' => (string) absint( $form_id ), 'form_key' => 'ninjaforms:' . absint( $form_id ), 'action_id' => (string) absint( $settings['id'] ?? 0 ) );
+		}
+		return $settings;
+	}
+	public function clear_mail_action_context() { $this->mail_action_context = array(); }
+	private function observed_mail_context() {
+		$hint = array_merge( (array) $this->real_form_context, (array) $this->provider_mail_context, $this->mail_action_context );
+		return class_exists( 'SiteAssure_Mail_Assurance' ) ? SiteAssure_Mail_Assurance::context( $hint ) : array();
+	}
+
 	public function record_mail_success( $mail_data ) {
 		if ( $this->is_cloud_form_test_running() ) {
 			$this->capture_authorized_mail_diagnostics( is_array( $mail_data ) ? $mail_data : array() );
@@ -4973,6 +4990,7 @@ class SiteAssure_Form_Auditor {
 			return;
 		}
 
+		$mail_context = $this->observed_mail_context();
 		if ( ! empty( $this->real_form_context ) ) {
 			++$this->real_form_context['mail_successes'];
 			$form_runtime = $this->get_form_runtime( $this->real_form_context['form_key'] );
@@ -4990,6 +5008,11 @@ class SiteAssure_Form_Auditor {
 			$this->provider_mail_context = array();
 		}
 
+		if ( class_exists( 'SiteAssure_Mail_Assurance' ) ) {
+			SiteAssure_Mail_Assurance::success( $mail_context );
+			$this->increment_daily_metric( 'siteassure_mail_daily_counts', 'success' );
+			return;
+		}
 		$runtime  = $this->get_mail_runtime();
 		$previous = $runtime['last_status'];
 		$runtime['last_success_at']     = SiteAssure_Utils::now_mysql();
@@ -5034,6 +5057,7 @@ class SiteAssure_Form_Auditor {
 
 		$message = is_wp_error( $error ) ? $error->get_error_message() : __( 'WordPress reported an unknown mail-processing error.', 'site-assurance' );
 		$message = SiteAssure_Utils::sanitize_mail_error( $message );
+		$mail_context = $this->observed_mail_context();
 		if ( ! empty( $this->real_form_context ) ) {
 			++$this->real_form_context['mail_failures'];
 			$this->real_form_context['last_error'] = $message;
@@ -5049,6 +5073,13 @@ class SiteAssure_Form_Auditor {
 			$provider_runtime['last_failure_at']        = SiteAssure_Utils::now_mysql();
 			$this->save_form_runtime( $this->provider_mail_context['form_key'], $provider_runtime );
 			$this->provider_mail_context = array();
+		}
+		if ( class_exists( 'SiteAssure_Mail_Assurance' ) ) {
+			$failure = SiteAssure_Mail_Assurance::failure( $message, $mail_context );
+			$this->increment_daily_metric( 'siteassure_mail_daily_counts', 'failure' );
+			$this->logger->log_event( 'wordpress_mail_failed', $failure['severity'], __( 'WordPress email attempt failed', 'site-assurance' ), $failure['error'],
+				array( 'area' => 'forms', 'mail_failure' => SiteAssure_Mail_Assurance::safe_failure( $failure ) ), SiteAssure_Utils::fingerprint( array( 'wp-mail-failed', $failure['id'], gmdate( 'Y-m-d-H' ) ) ) );
+			return;
 		}
 		$runtime = $this->get_mail_runtime();
 		$runtime['last_failure_at']     = SiteAssure_Utils::now_mysql();

@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.22.05
+Stable tag: 0.22.06
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -23,7 +23,7 @@ SiteAssure monitors WordPress functions that support enquiries and sales. Local 
 * Contact Form 7, WPForms, Gravity Forms, Formidable Forms, Elementor Pro Forms, Divi Contact Forms and Ninja Forms integrations. Local validation and mail-handoff coverage vary by provider.
 * WooCommerce gateway registration, availability and expected-gateway monitoring.
 * Plugin, theme, core, selected settings and user-access change history, with incident timelines and recoveries.
-* Post-update checks and confirmation of update-associated fatal errors or unexpected plugin inactivity.
+* PHP fatal occurrence history and public availability verification, plus post-update checks for unexpected plugin inactivity.
 * WordPress mail success/failure counters, optional handoff tests and an automatic cloud-backed email delivery check when recent form testing has not already verified delivery.
 * Optional email alerts, recovery messages, weekly summaries, configurable history retention and a local report export.
 
@@ -99,6 +99,13 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.22.06 =
+* PHP fatal errors now use occurrence counts and fresh public-page verification. Isolated or unverified errors are warnings; confirmed public failures are critical and receive recovery checks.
+* Three matching errors within an hour prioritize verification. Security challenges remain inconclusive; repeated reports do not count as new errors.
+* WordPress mail diagnostics retain actual failure timestamps, source components, form/action IDs when observed, and bounded failure history without recipients or message content.
+* Missing-recipient and invalid-address errors are configuration warnings. Recovery is matched to the affected notification, while real transport failures retain their existing critical treatment.
+* Support exports include safe mail and PHP verification evidence. Cloud confirmation requires SiteAssure cloud 0.24.275.
 
 = 0.22.05 =
 * Support native Ninja Forms reCAPTCHA v2 and v3 during signed cloud tests using an authenticated private browser render and request-scoped CAPTCHA isolation. Requires VPS runner 0.9.28 or newer.
