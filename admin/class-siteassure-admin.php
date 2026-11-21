@@ -1580,12 +1580,18 @@ class SiteAssure_Admin {
 		$inventory       = $this->capabilities->get_plugin_inventory();
 		$installed_files = array_values( wp_list_pluck( $inventory, 'file' ) );
 		$active_files    = array_values( wp_list_pluck( array_filter( $inventory, static function ( $plugin ) { return ! empty( $plugin['active'] ); } ), 'file' ) );
+		$provider_counts = SiteAssure_Utils::monitored_form_provider_counts( $settings );
+		$optional_form_files = array_values( array_filter( $installed_files, static function ( $file ) use ( $provider_counts ) {
+			$provider = SiteAssure_Utils::form_provider_for_plugin( $file );
+			return in_array( $provider, array( 'cf7', 'wpforms', 'gravityforms', 'formidable', 'ninjaforms' ), true ) && empty( $provider_counts[ $provider ] );
+		} ) );
 		$inactive_protected = array_values( array_diff( array_intersect( (array) $settings['protected_plugins'], $installed_files ), $active_files ) );
+		$inactive_protected = array_values( array_diff( $inactive_protected, $optional_form_files ) );
 		$unavailable_protected = array_values( array_diff( (array) $settings['protected_plugins'], $installed_files ) );
 		$protected       = isset( $_POST['protected_plugins'] ) && is_array( $_POST['protected_plugins'] )
 			? array_values( array_unique( siteassure_sanitize_request( wp_unslash( $_POST['protected_plugins'] ), 'text_list' ) ) ) // phpcs:ignore WordPress.Security.NonceVerification.Missing
 			: array();
-		$protected       = array_values( array_intersect( $protected, $active_files ) );
+		$protected       = array_values( array_intersect( $protected, array_merge( $active_files, $optional_form_files ) ) );
 		$protected       = array_values( array_unique( array_merge( $protected, $this->capabilities->get_automatically_protected_plugins(), $inactive_protected, $unavailable_protected ) ) );
 		$protected       = $this->capabilities->expand_protected_selection( $protected );
 
@@ -3187,20 +3193,21 @@ class SiteAssure_Admin {
 
 				<div class="siteassure-inline-notice siteassure-inline-notice--info">
 					<?php echo wp_kses( $this->icon( 'info', 18 ), SiteAssure_Utils::icon_allowed_html() ); ?>
-					<div><strong><?php esc_html_e( 'Related plugins are protected together', 'site-assurance' ); ?></strong><p><?php esc_html_e( 'Selecting any plugin in a recognized family automatically protects the other installed components in that family. Supported form providers, anti-spam integrations, and WooCommerce are protected automatically and cannot be deselected.', 'site-assurance' ); ?></p></div>
+					<div><strong><?php esc_html_e( 'Related plugins are protected together', 'site-assurance' ); ?></strong><p><?php esc_html_e( 'Selecting any plugin in a recognized family automatically protects the other installed components in that family. Form providers are protected while their forms are selected for monitoring. Providers with no monitored forms are optional. Page builders, anti-spam integrations, email transports, and WooCommerce retain their automatic protection.', 'site-assurance' ); ?></p></div>
 				</div>
 
 				<div class="siteassure-protection-groups">
 					<?php foreach ( $plugin_groups as $group ) : ?>
 						<?php
 						$group_protected = (bool) array_filter( $group['plugins'], static function( $plugin ) { return ! empty( $plugin['protected'] ); } );
+						$group_required = (bool) array_filter( $group['plugins'], static function( $plugin ) { return ! empty( $plugin['auto_protected'] ); } );
 						$group_value     = ! empty( $group['plugins'][0]['file'] ) ? $group['plugins'][0]['file'] : '';
 						?>
 						<div class="siteassure-protection-group">
 							<div class="siteassure-protection-group__header">
 								<div><strong><?php echo esc_html( $group['name'] ); ?></strong><small><?php echo esc_html( $this->capability_category_label( $group['category'] ) ); ?></small></div>
 								<?php if ( $group['automatic'] ) : ?>
-									<label class="siteassure-toggle-row siteassure-toggle-row--compact"><span><strong><?php esc_html_e( 'Protect this functionality', 'site-assurance' ); ?></strong><small><?php esc_html_e( 'All active related components will be monitored.', 'site-assurance' ); ?></small></span><input type="checkbox" name="protected_plugins[]" value="<?php echo esc_attr( $group_value ); ?>" <?php checked( $group_protected ); ?>><span class="siteassure-toggle"></span></label>
+									<label class="siteassure-toggle-row siteassure-toggle-row--compact"><span><strong><?php esc_html_e( 'Protect this functionality', 'site-assurance' ); ?></strong><small><?php echo $group_required ? esc_html__( 'Required by monitored forms or other protected website functionality.', 'site-assurance' ) : esc_html__( 'All active related components will be monitored.', 'site-assurance' ); ?></small></span><input type="checkbox" name="protected_plugins[]" value="<?php echo esc_attr( $group_value ); ?>" <?php checked( $group_protected ); ?> <?php disabled( $group_required ); ?>><span class="siteassure-toggle"></span></label>
 								<?php endif; ?>
 							</div>
 							<div class="siteassure-choice-grid siteassure-choice-grid--plugins">
@@ -3217,7 +3224,7 @@ class SiteAssure_Admin {
 												<input type="checkbox" checked disabled aria-label="<?php esc_attr_e( 'Protected automatically', 'site-assurance' ); ?>">
 												<span class="siteassure-choice-card__check"><?php echo wp_kses( $this->icon( 'check', 14 ), SiteAssure_Utils::icon_allowed_html() ); ?></span>
 												<span class="siteassure-choice-card__body"><strong><?php echo esc_html( $plugin['name'] ); ?></strong><span><?php echo esc_html( $plugin['version'] ? sprintf( /* translators: %s: software version. */ __( 'Version %s', 'site-assurance' ), $plugin['version'] ) : __( 'Version not reported', 'site-assurance' ) ); ?></span></span>
-												<span class="siteassure-choice-card__badges"><span class="siteassure-badge siteassure-badge--automatic"><?php esc_html_e( 'Protected automatically', 'site-assurance' ); ?></span><span class="siteassure-badge siteassure-badge--<?php echo $plugin['active'] ? 'pass' : 'critical'; ?>"><?php echo $plugin['active'] ? esc_html__( 'Active', 'site-assurance' ) : esc_html__( 'Inactive', 'site-assurance' ); ?></span></span>
+												<span class="siteassure-choice-card__badges"><span class="siteassure-badge siteassure-badge--automatic"><?php echo ! empty( $plugin['monitored_form_count'] ) ? esc_html__( 'Required by monitored forms', 'site-assurance' ) : esc_html__( 'Protected automatically', 'site-assurance' ); ?></span><span class="siteassure-badge siteassure-badge--<?php echo $plugin['active'] ? 'pass' : 'critical'; ?>"><?php echo $plugin['active'] ? esc_html__( 'Active', 'site-assurance' ) : esc_html__( 'Inactive', 'site-assurance' ); ?></span></span>
 											</label>
 										<?php else : ?>
 											<label class="siteassure-choice-card">

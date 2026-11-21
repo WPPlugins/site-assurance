@@ -1804,6 +1804,7 @@ class SiteAssure_Cloud {
 			$monitors[] = array(
 				'provider'              => $cloud_provider,
 				'form_key'              => sanitize_text_field( $form['key'] ),
+				'previous_form_key'     => 'elementor' === $provider_key ? ( SiteAssure_Utils::get_settings()['elementor_identity_migrations'][ $form['key'] ] ?? null ) : null,
 				'form_id'               => sanitize_text_field( (string) $form['id'] ),
 				'transaction_supported' => ! empty( $form['transaction_supported'] ) && ! in_array( isset( $form['lifecycle_status'] ) ? $form['lifecycle_status'] : '', array( 'deleted', 'unpublished' ), true ),
 				'transaction_reason'    => isset( $form['transaction_reason'] ) ? wp_html_excerpt( sanitize_text_field( $form['transaction_reason'] ), 500, '…' ) : '',
@@ -1862,6 +1863,7 @@ class SiteAssure_Cloud {
 		if ( $preferred ) {
 			return $preferred;
 		}
+		$elementor = 'elementor' === ( $form['provider'] ?? '' );
 		$urls         = array();
 		$has_template = false;
 		foreach ( isset( $form['placements'] ) ? (array) $form['placements'] : array() as $placement ) {
@@ -1869,6 +1871,9 @@ class SiteAssure_Cloud {
 				$has_template = true;
 				continue;
 			}
+			if ( $elementor && empty( $placement['discovered_rendered'] ) ) continue;
+			$post = ! empty( $placement['id'] ) ? get_post( $placement['id'] ) : null;
+			if ( $post && ( 'publish' !== $post->post_status || ! empty( $post->post_password ) ) ) continue;
 			$url = ! empty( $placement['url'] ) ? SiteAssure_Utils::sanitize_monitor_url( $placement['url'] ) : '';
 			if ( $url ) {
 				$urls[ strtolower( untrailingslashit( $url ) ) ] = esc_url_raw( $url );
@@ -1889,12 +1894,12 @@ class SiteAssure_Cloud {
 			return esc_url_raw( $runtime_url );
 		}
 
-		if ( ! $urls && $has_template ) {
+		if ( ! $elementor && ! $urls && $has_template ) {
 			$home = SiteAssure_Utils::sanitize_monitor_url( home_url( '/' ) );
 			return $home ? esc_url_raw( $home ) : '';
 		}
 		if ( ! $urls ) {
-			return ! empty( $form['last_known_url'] ) ? SiteAssure_Utils::sanitize_form_monitor_url( $form['last_known_url'] ) : '';
+			return ! $elementor && ! empty( $form['last_known_url'] ) ? SiteAssure_Utils::sanitize_form_monitor_url( $form['last_known_url'] ) : '';
 		}
 
 		uasort(
@@ -1976,17 +1981,8 @@ class SiteAssure_Cloud {
 			return array( 'form' => implode( ', ', $form_selectors ), 'submit' => implode( ', ', $submit_selectors ) );
 		}
 		if ( 'elementor' === $provider ) {
-			if ( ! preg_match( '/^[A-Za-z0-9_-]{1,80}$/', $form_id ) ) { return array( 'form' => '', 'submit' => '' ); }
-			if ( 'elementor_atomic' === ( isset( $form['implementation'] ) ? sanitize_key( $form['implementation'] ) : '' ) ) {
-				$primary = 'form[data-e-type="e-form"][data-id="' . $form_id . '"]';
-				$legacy  = 'form[data-element_type="e-form"][data-id="' . $form_id . '"]';
-				return array(
-					'form'   => $primary . ', ' . $legacy,
-					'submit' => $primary . ' button[type="submit"], ' . $primary . ' input[type="submit"], ' . $legacy . ' button[type="submit"], ' . $legacy . ' input[type="submit"]',
-				);
-			}
-			$base = 'form.elementor-form:has(input[name="form_id"][value="' . $form_id . '"])';
-			return array( 'form' => $base, 'submit' => $base . ' button[type="submit"]' );
+			if ( ! preg_match( '/^[A-Za-z0-9_-]{1,80}$/D', $form_id ) ) return array( 'form' => '', 'submit' => '' );
+			return SiteAssure_Utils::elementor_form_selectors( $form_id, 'elementor_atomic' === ( $form['implementation'] ?? '' ) );
 		}
 		if ( 'divi' === $provider ) {
 			if ( ! preg_match( '/^[A-Za-z0-9_-]{1,80}$/', $form_id ) ) { return array( 'form' => '', 'submit' => '' ); }
@@ -2651,6 +2647,8 @@ class SiteAssure_Cloud {
 		$action = isset( $_POST['action'] ) && is_string( $_POST['action'] ) ? sanitize_key( wp_unslash( $_POST['action'] ) ) : '';
 		$wpforms_post = 'POST' === $method && ( isset( $_POST['wpforms']['id'] ) || 'wpforms_submit' === $action || SiteAssure_WPForms_Test_Uploads::is_upload_action( $action ) );
 		$gravity_post = 'POST' === $method && ( isset( $_POST['gform_submit'] ) || in_array( $action, array( 'gf_submit_form', 'gf_submit', 'gform_submit_form' ), true ) );
+		$elementor_post = 'POST' === $method && in_array( $action, array( 'elementor_pro_forms_send_form', 'elementor_pro_atomic_forms_send_form' ), true );
+		$elementor_test_marked = $elementor_post && ( isset( $_POST['_siteassure_test_run'] ) || isset( $_POST['_siteassure_test_token'] ) || isset( $_SERVER['HTTP_X_WP_SITEASSURE_TEST_RUN'] ) || isset( $_SERVER['HTTP_X_WP_SITEASSURE_TEST_TOKEN'] ) );
 		if ( $gravity_post && ! $credentials['run_id'] && ! $credentials['token'] && isset( $_POST['formData'] ) && is_string( $_POST['formData'] ) ) {
 			$parameters = array();
 			parse_str( wp_unslash( $_POST['formData'] ), $parameters );
@@ -2663,13 +2661,14 @@ class SiteAssure_Cloud {
 		$formidable_test_marked = $formidable_post && ( isset( $_POST['_siteassure_test_run'] ) || isset( $_POST['_siteassure_test_token'] )
 			|| isset( $_SERVER['HTTP_X_WP_SITEASSURE_TEST_RUN'] ) || isset( $_SERVER['HTTP_X_WP_SITEASSURE_TEST_TOKEN'] ) );
 		// phpcs:enable WordPress.Security.NonceVerification.Missing
-		if ( ! $credentials['run_id'] && ! $credentials['token'] && ! $formidable_test_marked ) {
+		if ( ! $credentials['run_id'] && ! $credentials['token'] && ! $formidable_test_marked && ! $elementor_test_marked ) {
 			return;
 		}
 		$stored = $credentials['run_id'] ? get_transient( $this->form_test_transient_key( $credentials['run_id'] ) ) : false;
 		$provider = is_array( $stored ) ? sanitize_key( $stored['provider'] ?? '' ) : '';
 		$formidable_post = $formidable_post || ( 'POST' === $method && 'formidable_forms' === $provider );
 		$rejection_code = $formidable_post ? 'siteassure_formidable_test_not_authorized' : ( $wpforms_post ? 'siteassure_wpforms_test_not_authorized' : ( $gravity_post ? 'siteassure_gravity_test_not_authorized' : '' ) );
+		if ( $elementor_post ) $rejection_code = 'siteassure_elementor_test_not_authorized';
 		if ( $wpforms_post && wp_doing_ajax() && SiteAssure_WPForms_Test_Uploads::is_upload_action( $action ) && ! empty( $stored['authorization_token'] ) ) {
 			$proof = isset( $_SERVER['HTTP_X_WP_SITEASSURE_UPLOAD_PROOF'] ) && is_string( $_SERVER['HTTP_X_WP_SITEASSURE_UPLOAD_PROOF'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_WP_SITEASSURE_UPLOAD_PROOF'] ) ) : '';
 			$expected = hash_hmac( 'sha256', "wpforms-modern-upload-v1\n" . (string) $stored['form_id'], (string) $stored['authorization_token'] );
@@ -2722,6 +2721,9 @@ class SiteAssure_Cloud {
 			return;
 		}
 		$this->maybe_authorize_form_test_submission( $provider, $credentials, $stored, $context );
+		if ( $elementor_post && ( 'elementor_forms' !== $provider || ! $this->authorized_form_test ) ) {
+			wp_send_json_error( array( 'code' => 'siteassure_elementor_test_not_authorized' ), 409 );
+		}
 		if ( $gravity_post && ! $this->form_auditor->is_cloud_gravity_forms_test_running() ) {
 			wp_send_json_error( array( 'code' => 'siteassure_gravity_test_not_authorized' ), 409 );
 		}
@@ -2843,6 +2845,11 @@ class SiteAssure_Cloud {
 			$form_id = sanitize_text_field( is_string( $_POST['_siteassure_divi_form_id'] ) ? wp_unslash( $_POST['_siteassure_divi_form_id'] ) : '' ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		}
 		$stored_form_id = $this->is_string_form_provider( $provider ) ? sanitize_text_field( $stored['form_id'] ) : absint( $stored['form_id'] );
+		if ( 'elementor_forms' === $provider && SiteAssure_Utils::elementor_form_identity_parts( $stored_form_id )['document_id'] ) {
+			$post_id = isset( $_POST['post_id'] ) && is_string( $_POST['post_id'] ) && preg_match( '/^[1-9][0-9]{0,19}$/D', $_POST['post_id'] ) ? $_POST['post_id'] : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Signed one-time token verified above.
+			$form_id = SiteAssure_Utils::elementor_form_identity( $post_id, $form_id );
+		}
+
 		if ( ! $form_id || $form_id !== $stored_form_id ) {
 			return;
 		}
@@ -4081,6 +4088,14 @@ class SiteAssure_Cloud {
 			}
 			$summary      = SiteAssure_Utils::sanitize_mail_error( trim( (string) ( isset( $check['title'] ) ? $check['title'] : '' ) . ': ' . (string) ( isset( $check['message'] ) ? $check['message'] : '' ), ': ' ) );
 			$details      = isset( $check['details'] ) && is_array( $check['details'] ) ? $check['details'] : array();
+			// A policy retirement must explicitly close the former cloud finding.
+			// Ordinary informational observations remain skipped, not evidence of recovery.
+			if ( 'info' === $local_status && ! empty( $details['notification_suppressed'] )
+				&& 'unused_form_provider' === ( $details['suppression_reason'] ?? '' )
+				&& ( in_array( $check['id'], array( 'form_systems', 'form_systems_removed' ), true )
+					|| preg_match( '/^form_inventory_(cf7|wpforms|gravityforms|formidable|ninjaforms|elementor|divi)$/D', $check['id'] ) ) ) {
+				$status = 'passed';
+			}
 			$fatal_events = array();
 			if ( 'RECENT_FATAL_ERRORS' === $code && ! empty( $details['events'] ) ) {
 				$fatal_events = $this->fatal_event_evidence( $details['events'] );

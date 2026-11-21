@@ -122,6 +122,7 @@ class SiteAssure_Plugin {
 		add_action( 'siteassure_scheduled_scan', array( $this, 'scheduled_scan' ) );
 		add_action( 'siteassure_form_presence_updated', array( $this, 'form_presence_updated' ) );
 		add_action( 'siteassure_mail_recovery_check', array( $this, 'mail_recovery_check' ) );
+		add_action( 'siteassure_form_provider_policy_upgrade', array( $this, 'form_provider_policy_upgrade' ) );
 		add_action( 'siteassure_targeted_assurance', array( $this, 'targeted_assurance' ) );
 		add_action( 'siteassure_onboarding_initial_scan', array( $this, 'onboarding_initial_scan' ) );
 		add_action( 'save_post', array( $this->scanner, 'observe_critical_page_update' ), 100, 3 );
@@ -171,6 +172,16 @@ class SiteAssure_Plugin {
 			$this->cloud->schedule_remote_monitor_sync();
 			update_option( 'siteassure_ninja_form_eligibility_sync_v2', 1, false );
 		}
+		if ( ( defined( 'ELEMENTOR_PRO_VERSION' ) || class_exists( '\\ElementorPro\\Plugin' ) )
+			&& SiteAssure_Utils::is_onboarding_complete() && ! get_option( 'siteassure_elementor_document_identity_v1', false ) ) {
+			// Cached widget-only results cannot prove which copied Elementor form was seen.
+			update_option( 'siteassure_elementor_document_identity_v1', 1, false );
+			$this->form_discovery->rebaseline_after_identity_upgrade();
+			$this->form_auditor->upgrade_elementor_discovery();
+			$this->cloud->schedule_form_monitor_sync();
+			$this->cloud->schedule_remote_monitor_sync();
+		}
+
 		// Unpublished development builds were consolidated into the next SVN release.
 		// Keep the upgrade marker current so later public upgrades are not skipped.
 		if ( '0.21.93' === SITEASSURE_VERSION && in_array( $installed, array( '0.21.94', '0.21.95' ), true ) ) {
@@ -186,6 +197,10 @@ class SiteAssure_Plugin {
 		SiteAssure_Activator::schedule_scan();
 		$this->capabilities->maybe_seed_defaults();
 		$this->fatal_assurance->reconcile_upgrade( $installed );
+		if ( version_compare( $installed, '0.22.08', '<' ) && SiteAssure_Utils::is_onboarding_complete()
+			&& ! wp_next_scheduled( 'siteassure_form_provider_policy_upgrade' ) ) {
+			wp_schedule_single_event( time() + 20, 'siteassure_form_provider_policy_upgrade' );
+		}
 		if ( version_compare( $installed, '0.21.98', '<' ) ) {
 			$this->capabilities->reconcile_healthy_incidents( null, true, true );
 		}
@@ -474,6 +489,11 @@ class SiteAssure_Plugin {
 		if ( ! empty( $scan['changes']['resolved'] ) ) {
 			$this->notifier->send_recovery_alert( $scan['changes']['resolved'], 'wordpress_mail' );
 		}
+	}
+
+	/** Send the quiet provider-policy reconciliation through the normal scan report. */
+	public function form_provider_policy_upgrade() {
+		$this->scanner->refresh_form_inventory_policy();
 	}
 
 	/**

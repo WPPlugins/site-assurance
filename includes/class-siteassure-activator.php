@@ -60,6 +60,8 @@ class SiteAssure_Activator {
 		wp_clear_scheduled_hook( 'siteassure_run_form_assurance' );
 		wp_unschedule_hook( 'siteassure_retry_form_presence' );
 		wp_clear_scheduled_hook( 'siteassure_upgrade_form_presence' );
+		wp_clear_scheduled_hook( 'siteassure_form_provider_policy_upgrade' );
+		wp_clear_scheduled_hook( 'siteassure_upgrade_elementor_discovery' );
 		wp_clear_scheduled_hook( 'siteassure_post_update_assurance' );
 		wp_unschedule_hook( 'siteassure_fatal_confirmation' );
 		wp_clear_scheduled_hook( 'siteassure_fatal_report' );

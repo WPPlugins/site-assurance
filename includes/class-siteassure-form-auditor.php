@@ -20,7 +20,7 @@ class SiteAssure_Form_Auditor {
 	 *
 	 * Increment this only when supported provider markup or extraction rules change.
 	 */
-	const FRONTEND_FORM_EXTRACTOR_VERSION = 6;
+	const FRONTEND_FORM_EXTRACTOR_VERSION = 7;
 
 	/** Final-URL attribution and navigation-priority cache format. */
 	const FRONTEND_FORM_DISCOVERY_VERSION = 1;
@@ -218,6 +218,7 @@ class SiteAssure_Form_Auditor {
 		add_action( 'siteassure_run_form_assurance', array( $this, 'run_change_triggered_assurance' ) );
 		add_action( 'siteassure_retry_form_presence', array( $this, 'retry_form_presence' ), 10, 2 );
 		add_action( 'siteassure_upgrade_form_presence', array( $this, 'upgrade_form_presence_retries' ) );
+		add_action( 'siteassure_upgrade_elementor_discovery', array( $this, 'upgrade_elementor_discovery' ) );
 		add_action( 'init', array( $this, 'ensure_presence_retries' ), 25 );
 		add_action( 'siteassure_discover_form_placements_batch', array( $this, 'run_form_location_discovery_cron_batch' ) );
 		add_action( 'siteassure_upgrade_form_url_discovery', array( $this, 'upgrade_form_url_discovery' ) );
@@ -290,7 +291,7 @@ class SiteAssure_Form_Auditor {
 	public function disable_maspik_for_authorized_elementor_test( $disable, $form_name = '', $record = null ) {
 		if ( $disable || ! $this->is_cloud_elementor_forms_test_running() ) { return (bool) $disable; }
 		$id = is_object( $record ) && method_exists( $record, 'get_form_settings' ) ? sanitize_text_field( (string) $record->get_form_settings( 'id' ) ) : '';
-		$authorized = $id && hash_equals( (string) $this->cloud_form_test_context['form_id'], $id );
+		$authorized = $id && $this->is_cloud_elementor_forms_test_running( $id );
 		if ( $authorized ) {
 			$this->record_cloud_antispam_bypass( 'maspik', 'maspik_disable_elementor_spam_check' );
 		}
@@ -326,7 +327,7 @@ class SiteAssure_Form_Auditor {
 		unset( $form_fields, $widget_settings, $post_id );
 		if ( $disable || ! $this->is_cloud_elementor_atomic_test_running() ) { return (bool) $disable; }
 		$submitted = isset( $_POST['form_id'] ) && is_scalar( $_POST['form_id'] ) ? sanitize_text_field( wp_unslash( $_POST['form_id'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
-		$authorized = $submitted && hash_equals( (string) $this->cloud_form_test_context['form_id'], $submitted );
+		$authorized = $submitted && $this->is_cloud_elementor_atomic_test_running( $submitted );
 		if ( $authorized ) { $this->record_cloud_antispam_bypass( 'maspik', 'maspik_disable_elementor_atomic_forms_spam_check' ); }
 		return (bool) $authorized;
 	}
@@ -382,7 +383,7 @@ class SiteAssure_Form_Auditor {
 		$expected = (string) $this->cloud_form_test_context['form_id'];
 		if ( in_array( $source, array( 'formidable', 'wpforms', 'elementor_atomic' ), true ) ) {
 			$posted = isset( $_POST['form_id'] ) && is_scalar( $_POST['form_id'] ) ? sanitize_text_field( wp_unslash( $_POST['form_id'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
-			if ( $posted === '' || ! hash_equals( $expected, $posted ) ) { return; }
+			if ( $posted === '' || ( 'elementor_atomic' === $source ? ! $this->is_cloud_elementor_atomic_test_running( $posted ) : ! hash_equals( $expected, $posted ) ) ) { return; }
 		}
 		if ( 'gravityforms' === $source && ( ! isset( $_POST['gform_submit'] ) || siteassure_sanitize_request( wp_unslash( $_POST['gform_submit'] ), 'integer' ) !== absint( $expected ) ) ) { return; } // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		if ( 'divi' === $source && ( ! isset( $_POST['_siteassure_divi_form_id'] ) || ! hash_equals( $expected, sanitize_text_field( wp_unslash( $_POST['_siteassure_divi_form_id'] ) ) ) ) ) { return; } // phpcs:ignore WordPress.Security.NonceVerification.Missing
@@ -399,7 +400,7 @@ class SiteAssure_Form_Auditor {
 			return $is_spam;
 		}
 		$submitted_id = isset( $_POST['form_id'] ) && is_scalar( $_POST['form_id'] ) ? sanitize_text_field( wp_unslash( $_POST['form_id'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
-		if ( ! $submitted_id || ! hash_equals( (string) $this->cloud_form_test_context['form_id'], $submitted_id ) ) {
+		if ( ! $submitted_id || ! $this->is_cloud_elementor_atomic_test_running( $submitted_id ) ) {
 			return $is_spam;
 		}
 		$this->record_cloud_antispam_bypass( 'elementor_atomic_spam', 'elementor_pro/atomic_forms/spam_check' );
@@ -409,7 +410,7 @@ class SiteAssure_Form_Auditor {
 	/** Remove only Elementor's native challenge validator for the signed test request. */
 	public function bypass_elementor_native_challenge_validation( $record, $ajax_handler = null, $field = null ) {
 		unset( $ajax_handler, $field );
-		if ( ! $this->is_cloud_elementor_forms_test_running() || ! is_object( $record ) || ! method_exists( $record, 'get_form_settings' ) || (string) $record->get_form_settings( 'id' ) !== (string) $this->cloud_form_test_context['form_id'] || ! class_exists( '\ElementorPro\Plugin' ) ) { return; }
+		if ( ! $this->is_cloud_elementor_forms_test_running() || ! is_object( $record ) || ! method_exists( $record, 'get_form_settings' ) || ! $this->is_cloud_elementor_forms_test_running( (string) $record->get_form_settings( 'id' ) ) || ! class_exists( '\ElementorPro\Plugin' ) ) { return; }
 		$forms_module = \ElementorPro\Plugin::instance()->modules_manager->get_modules( 'forms' );
 		$type = current_filter();
 		$type = str_replace( 'elementor_pro/forms/validation/', '', (string) $type );
@@ -687,7 +688,16 @@ class SiteAssure_Form_Auditor {
 			return false;
 		}
 		$form_id = sanitize_text_field( (string) $form_id );
-		return ! $form_id || hash_equals( (string) $this->cloud_form_test_context['form_id'], $form_id );
+		if ( ! $form_id || hash_equals( (string) $this->cloud_form_test_context['form_id'], $form_id ) ) return true;
+		$parts = SiteAssure_Utils::elementor_form_identity_parts( $this->cloud_form_test_context['form_id'] );
+		$document = isset( $_POST['post_id'] ) && is_scalar( $_POST['post_id'] ) ? (string) absint( $_POST['post_id'] ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Signed authorization already checked.
+		return $parts['document_id'] && $parts['document_id'] === $document && hash_equals( $parts['widget_id'], $form_id );
+	}
+
+	/** Attribute native records to one document, retaining in-flight legacy authorizations. */
+	public function elementor_event_form_id( $widget_id, $document_id ) {
+		if ( $this->is_cloud_elementor_forms_test_running( $widget_id ) ) return (string) $this->cloud_form_test_context['form_id'];
+		return SiteAssure_Utils::elementor_form_identity( $document_id, $widget_id );
 	}
 
 	/** Whether the authorized Elementor transaction targets an Atomic Form. */
@@ -1516,7 +1526,8 @@ class SiteAssure_Form_Auditor {
 	/** Elementor new_record hook records a successful provider submission. */
 	public function record_elementor_cloud_submission_complete( $record = null ) {
 		$id = is_object( $record ) && method_exists( $record, 'get_form_settings' ) ? sanitize_text_field( (string) $record->get_form_settings( 'id' ) ) : '';
-		if ( ! $id || ! $this->is_cloud_elementor_forms_test_running() || $id !== (string) $this->cloud_form_test_context['form_id'] ) { return; }
+		// Native records expose the widget ID; scoped monitors also bind its owner.
+		if ( ! $id || ! $this->is_cloud_elementor_forms_test_running( $id ) ) { return; }
 		if ( isset( $this->cloud_form_test_context['elementor_uploads_verified'] ) && ! $this->cloud_form_test_context['elementor_uploads_verified'] ) return;
 
 		$configured = $this->sanitize_elementor_action_descriptors( isset( $this->cloud_form_test_context['configured_elementor_actions'] ) ? $this->cloud_form_test_context['configured_elementor_actions'] : array() );
@@ -3453,6 +3464,67 @@ class SiteAssure_Form_Auditor {
 
 		if ( $changed ) {
 			do_action( 'siteassure_form_settings_changed' );
+		}
+		return $changed;
+	}
+
+	/** Split old widget-only selections without opting copied forms into monitoring. */
+	public function migrate_elementor_form_identities( $forms ) {
+		$settings = SiteAssure_Utils::get_settings();
+		$baseline = (array) get_option( 'siteassure_form_baseline', array() );
+		$tracked = (array) ( $settings['tracked_forms'] ?? array() );
+		$old_keys = array_unique( array_merge( $tracked, array_keys( $baseline ) ) );
+		$changed = false;
+		foreach ( $old_keys as $old_key ) {
+			if ( 0 !== strpos( $old_key, 'elementor:' ) ) continue;
+			$widget = substr( $old_key, 10 );
+			if ( SiteAssure_Utils::elementor_form_identity_parts( $widget )['document_id'] ) continue;
+			$candidates = array_filter( (array) $forms, static function ( $form ) use ( $widget ) {
+				return SiteAssure_Utils::elementor_form_identity_parts( $form['id'] )['widget_id'] === $widget;
+			} );
+			$chosen = array();
+			$preferred = SiteAssure_Utils::sanitize_form_monitor_url( $settings['form_monitor_urls'][ $old_key ] ?? '' );
+			if ( $preferred ) {
+				$chosen = array_filter( $candidates, static function ( $form ) use ( $preferred ) {
+					foreach ( $form['placements'] as $placement ) if ( ! empty( $placement['url'] ) && untrailingslashit( $placement['url'] ) === untrailingslashit( $preferred ) ) return true;
+					return false;
+				} );
+			}
+			$old = (array) ( $baseline[ $old_key ] ?? array() );
+			if ( count( $chosen ) !== 1 && ! empty( $old['fingerprint'] ) ) {
+				$chosen = array_filter( $candidates, static function ( $form ) use ( $old ) { return ( $form['fingerprint'] ?? '' ) === $old['fingerprint']; } );
+			}
+			if ( count( $chosen ) !== 1 && ! empty( $old['title'] ) ) {
+				$chosen = array_filter( $candidates, static function ( $form ) use ( $old ) { return $form['title'] === $old['title']; } );
+			}
+			if ( count( $chosen ) !== 1 && count( $candidates ) === 1 ) $chosen = $candidates;
+			if ( count( $chosen ) !== 1 ) continue; // Ambiguous intent needs a fresh explicit selection.
+			$form = reset( $chosen );
+			$new_key = 'elementor:' . $form['id'];
+			if ( in_array( $old_key, $tracked, true ) ) $settings['elementor_identity_migrations'][ $new_key ] = $old_key;
+			foreach ( $tracked as &$key ) if ( $key === $old_key ) $key = $new_key;
+			unset( $key );
+			foreach ( array( 'form_inactivity_overrides', 'form_monitor_urls' ) as $option ) {
+				if ( ! isset( $settings[ $option ][ $old_key ] ) ) continue;
+				$value = $settings[ $option ][ $old_key ];
+				unset( $settings[ $option ][ $old_key ] );
+				if ( 'form_monitor_urls' === $option ) {
+					$valid = false;
+					foreach ( $form['placements'] as $placement ) if ( ! empty( $placement['url'] ) && untrailingslashit( $placement['url'] ) === untrailingslashit( $preferred ) ) $valid = true;
+					if ( ! $valid ) continue;
+				}
+				if ( ! isset( $settings[ $option ][ $new_key ] ) ) $settings[ $option ][ $new_key ] = $value;
+			}
+			if ( $old && ! isset( $baseline[ $new_key ] ) ) $baseline[ $new_key ] = array_replace( $old, array( 'key' => $new_key, 'id' => $form['id'] ) );
+			unset( $baseline[ $old_key ] );
+			// Mixed legacy outcomes and submission counts cannot prove this document's health.
+			// Keep their historical records; the scoped monitor starts with fresh runtime evidence.
+			$changed = true;
+		}
+		if ( $changed ) {
+			$settings['tracked_forms'] = array_values( array_unique( $tracked ) );
+			update_option( 'siteassure_settings', $settings, false );
+			update_option( 'siteassure_form_baseline', $baseline, false );
 		}
 		return $changed;
 	}
@@ -7020,6 +7092,16 @@ class SiteAssure_Form_Auditor {
 	/** Read-only public placements used by background discovery notifications. */
 	public function get_detected_form_placements() { return $this->get_frontend_form_placement_map(); }
 
+	/** Restart even a partially completed old sweep, without racing its active batch. */
+	public function upgrade_elementor_discovery() {
+		if ( get_transient( 'siteassure_form_frontend_discovery_lock_v5' ) ) {
+			if ( ! wp_next_scheduled( 'siteassure_upgrade_elementor_discovery' ) ) wp_schedule_single_event( time() + 45, 'siteassure_upgrade_elementor_discovery' );
+			return;
+		}
+		$this->clear_frontend_form_placement_cache( 0, true );
+		$this->start_background_form_discovery();
+	}
+
 	/** Start a fresh bounded sweep without interrupting an active scan. */
 	public function start_background_form_discovery() {
 		$status = $this->get_form_location_discovery_status();
@@ -7820,7 +7902,7 @@ class SiteAssure_Form_Auditor {
 			$provider = sanitize_key( $provider );
 			foreach ( (array) $forms as $identifier => $placements ) {
 				$identifier = $this->resolve_discovery_form_id( $provider, $identifier );
-				if ( '' === $identifier ) {
+				if ( '' === $identifier || ( 'elementor' === $provider && ! SiteAssure_Utils::elementor_form_identity_parts( $identifier )['document_id'] ) ) {
 					continue;
 				}
 				foreach ( (array) $placements as $placement ) {
@@ -8029,6 +8111,7 @@ class SiteAssure_Form_Auditor {
 			return;
 		}
 
+		$this->collect_elementor_document_identities( $body, $found );
 		$tags = new WP_HTML_Tag_Processor( $body );
 		$provider = '';
 		while ( $tags->next_tag( array( 'tag_closers' => 'visit' ) ) ) {
@@ -8040,21 +8123,10 @@ class SiteAssure_Form_Auditor {
 				continue;
 			}
 			if ( 'FORM' === $tag ) {
-				if ( in_array( 'e-form', array(
-					strtolower( (string) $tags->get_attribute( 'data-e-type' ) ),
-					strtolower( (string) $tags->get_attribute( 'data-element_type' ) ),
-				), true ) ) {
-					$id = $tags->get_attribute( 'data-id' );
-					if ( is_string( $id ) && preg_match( '/^[A-Za-z0-9_-]+$/D', $id ) ) {
-						$found['elementor'][] = $id;
-					}
-					continue;
-				}
 				$classes = preg_split( '/\s+/', strtolower( (string) $tags->get_attribute( 'class' ) ) );
 				if ( in_array( 'frm-show-form', $classes, true ) ) {
 					$provider = 'formidable';
-				} elseif ( in_array( 'elementor-form', $classes, true ) ) {
-					$provider = 'elementor';
+
 				}
 			}
 
@@ -8072,6 +8144,54 @@ class SiteAssure_Form_Auditor {
 				$found['formidable'][] = $data_id;
 			}
 		}
+	}
+
+	/** Native Elementor widget IDs are unique only inside their owning document. */
+	private function collect_elementor_document_identities( $body, &$found ) {
+		$tags = new WP_HTML_Tag_Processor( $body );
+		$active = false; $atomic = false; $widget = ''; $document = ''; $invalid = false; $seen = array(); $stack = array();
+		$void = array( 'AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR' );
+		$flush = static function () use ( &$found, &$active, &$atomic, &$widget, &$document, &$invalid, &$seen ) {
+			if ( $active && ! $invalid ) {
+				$id = SiteAssure_Utils::elementor_form_identity( $document, $widget );
+				if ( $id ) $found['elementor'][] = $id;
+			}
+			$active = false; $atomic = false; $widget = ''; $document = ''; $invalid = false; $seen = array();
+		};
+		while ( $tags->next_tag( array( 'tag_closers' => 'visit' ) ) ) {
+			$tag = $tags->get_tag();
+			if ( $tags->is_tag_closer() ) {
+				if ( 'FORM' === $tag ) $flush();
+				for ( $i = count( $stack ) - 1; $i >= 0; --$i ) {
+					if ( $stack[ $i ]['tag'] === $tag ) { $stack = array_slice( $stack, 0, $i ); break; }
+				}
+				continue;
+			}
+			$parent = $stack ? $stack[ count( $stack ) - 1 ]['document'] : '';
+			$attribute = $tags->get_attribute( 'data-elementor-id' );
+			$owner = null === $attribute ? $parent : ( is_string( $attribute ) && preg_match( '/^[1-9][0-9]{0,19}$/D', $attribute ) ? $attribute : '' );
+			if ( ! in_array( $tag, $void, true ) ) $stack[] = array( 'tag' => $tag, 'document' => $owner );
+			if ( 'FORM' === $tag ) {
+				$flush();
+				$classes = preg_split( '/\s+/', strtolower( (string) $tags->get_attribute( 'class' ) ) );
+				$atomic = 'e-form' === $tags->get_attribute( 'data-e-type' ) || 'e-form' === $tags->get_attribute( 'data-element_type' );
+				$active = $atomic || in_array( 'elementor-form', $classes, true );
+				if ( $atomic ) { $widget = (string) $tags->get_attribute( 'data-id' ); $document = $owner; }
+				continue;
+			}
+			// Atomic appends post_id to FormData; any same-named child is ordinary user data.
+			if ( ! $active || $atomic || 'INPUT' !== $tag ) continue;
+			$name = $tags->get_attribute( 'name' );
+			if ( ! in_array( $name, array( 'post_id', 'form_id' ), true ) ) continue;
+			$value = $tags->get_attribute( 'value' );
+			if ( ! is_string( $value ) || isset( $seen[ $name ] ) ) { $invalid = true; continue; }
+			$seen[ $name ] = true;
+			if ( 'post_id' === $name ) {
+				if ( ! preg_match( '/^[1-9][0-9]{0,19}$/D', $value ) ) $invalid = true;
+				$document = $value;
+			} else $widget = $value;
+		}
+		$flush();
 	}
 
 	/**

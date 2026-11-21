@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.22.06
+Stable tag: 0.22.09
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,21 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.22.09 =
+* Record successful native Elementor submissions against the signed owning page and widget identity, while preserving legacy authorizations and rejecting callbacks for other forms.
+* Preserve upload verification and external-action suppression checks before recording completion. Pair with cloud 0.24.277 for pending-result and email-confirmation handling.
+
+= 0.22.08 =
+* Allow form providers with no monitored forms to be unchecked from protected functionality. Providers required by selected forms remain protected, including when inactive.
+* Treat empty form inventories as information, without health penalties or alerts. Quietly clear former empty-provider warnings locally and in the customer app after upgrading.
+* Limit form-provider availability baselines to selected forms and preserve alerts for selected forms that are deleted or unpublished.
+
+= 0.22.07 =
+* Keep copied Elementor forms separate using their owning document and widget identities, including discovery, visibility, submissions and notification outcomes.
+* Select verified public Elementor locations automatically; exclude unpublished candidates and refresh old discovery results without duplicate discovery alerts.
+* Preserve the intended monitored form and its cloud cadence during identity upgrades; ambiguous selections require review.
+* Use valid phone and website values for standard Elementor controlled tests and reject unauthorized test-marked submissions before native processing.
 
 = 0.22.06 =
 * PHP fatal errors now use occurrence counts and fresh public-page verification. Isolated or unverified errors are warnings; confirmed public failures are critical and receive recovery checks.
@@ -303,35 +318,3 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 * Load self-contained report styles through WordPress's style registration and enqueue functions.
 * Remove the cloud-connection cap from local scores in the dashboard, reports and notifications.
 * Earlier release notes are retained in changelog.txt.
-
-== Upgrade Notice ==
-
-= 0.21.89 =
-Enforces the five-form per-site monitoring limit used by cloud 0.24.170 and explains the limit before form settings are saved.
-
-= 0.21.88 =
-Prevents CF7 quiz fields from creating false local handoff warnings and enables controlled browser verification with cloud 0.24.165.
-
-= 0.21.87 =
-Corrects the PHP parse error in 0.21.86 while retaining its form-inactivity synchronization fixes.
-
-= 0.21.86 =
-Clears stale no-submission score adjustments immediately when their reminder is disabled or restarted from SiteAssure Cloud.
-
-= 0.21.85 =
-Keeps cloud-requested scan completion synchronized with the exact uploaded result so the refreshed score is not briefly stale.
-
-= 0.21.81 =
-Adds adaptive cloud verification of outgoing WordPress email. Cloud release 0.24.156 and migration 0079 are required for the new automatic check.
-
-= 0.21.80 =
-Allows intentionally removed protected plugins to be retired from monitoring and closes their related incident after synchronization.
-
-= 0.21.79 =
-Improves critical-page selection, first-scan completion, cloud result synchronization, and form-monitoring controls. Existing monitoring settings are preserved.
-
-= 0.21.78 =
-Fixes critical-page selection and clarifies form-discovery progress during onboarding. Existing monitoring settings are preserved.
-
-= 0.21.77 =
-Security and compatibility improvements for form checks, request validation, admin output and reports. Local scores are no longer capped by cloud connection status. Existing monitoring settings are preserved.

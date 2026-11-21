@@ -1648,6 +1648,48 @@ class SiteAssure_Scanner {
 		return $scan;
 	}
 
+	/** Quietly retire old empty-provider findings without validation or mail tests. */
+	public function refresh_form_inventory_policy() {
+		$previous = $this->logger->get_latest_scan();
+		if ( empty( $previous['checks'] ) ) return null;
+		$baseline = (array) get_option( 'siteassure_form_system_baseline', array() );
+		$required = $this->monitored_form_systems( $baseline );
+		if ( $required !== $baseline ) update_option( 'siteassure_form_system_baseline', $required, false );
+		$absence = (array) get_option( 'siteassure_form_system_absence_confirmations', array() );
+		$scoped_absence = array_intersect_key( $absence, $required );
+		if ( $scoped_absence !== $absence ) update_option( 'siteassure_form_system_absence_confirmations', $scoped_absence, false );
+		$candidates = array();
+		foreach ( $previous['checks'] as $check ) $candidates[ $check['id'] ] = $check;
+		foreach ( $this->logger->get_active_incidents( 100 ) as $incident ) {
+			$id = $incident['context']['check_id'] ?? '';
+			if ( ! $id || ( ! $this->is_retired_empty_form_inventory_check( array( 'id' => $id ) ) && ! in_array( $id, array( 'form_systems', 'form_systems_removed' ), true ) ) ) continue;
+			$candidates[ $id ] = array( 'id' => $id, 'category' => 'forms', 'status' => $incident['severity'], 'title' => $incident['title'], 'message' => $incident['summary'], 'details' => $incident['context']['details'] ?? array() );
+		}
+		$old = array(); $fresh = array();
+		foreach ( $candidates as $check ) {
+			if ( ! in_array( $check['status'], array( 'warning', 'critical' ), true ) ) continue;
+			$inventory = $this->is_retired_empty_form_inventory_check( $check );
+			$unused_systems = 'form_systems_removed' === $check['id'] && ! empty( $check['details']['systems'] ) && ! $this->monitored_form_systems( $check['details']['systems'] );
+			$unused_all = 'form_systems' === $check['id'] && ! SiteAssure_Utils::monitored_form_provider_counts();
+			if ( ! $inventory && ! $unused_systems && ! $unused_all ) continue;
+			$old[] = $check;
+			$fresh[] = $this->check( $check['id'], 'forms', 'info', $check['title'],
+				__( 'Unused form providers and empty inventories do not indicate a form failure. Forms selected for monitoring continue to be checked separately.', 'site-assurance' ),
+				array( 'notification_suppressed' => true, 'suppression_reason' => 'unused_form_provider', 'inventory_policy' => 'selected_forms_v1' ) );
+		}
+		if ( ! $fresh ) return null;
+		$ids = wp_list_pluck( $fresh, 'id' );
+		$source = 'form_provider_policy_upgrade';
+		$scan = $this->save_focused_scan( $previous, $ids, $fresh, $source );
+		if ( empty( $scan['id'] ) ) {
+			if ( ! wp_next_scheduled( 'siteassure_form_provider_policy_upgrade' ) ) wp_schedule_single_event( time() + MINUTE_IN_SECONDS, 'siteassure_form_provider_policy_upgrade' );
+			return null;
+		}
+		$scan['changes'] = $this->record_issue_changes( array( 'checks' => $old ), array( 'checks' => $fresh, 'source' => $source ), true );
+		do_action( 'siteassure_scan_completed', $scan, $source );
+		return $scan;
+	}
+
 	/** Keep prior observations in a focused report for score and incident continuity. */
 	private function save_focused_scan( $previous, $ids, $fresh, $source ) {
 		$scan = is_array( $previous ) ? $previous : array();
@@ -1721,8 +1763,8 @@ class SiteAssure_Scanner {
 		$checks  = array();
 
 		if ( ! $systems ) {
-			$previous_baseline = (array) get_option( 'siteassure_form_system_baseline', array() );
-			if ( ! $previous_baseline && get_option( 'siteassure_form_baseline', array() ) ) {
+			$previous_baseline = $this->monitored_form_systems( (array) get_option( 'siteassure_form_system_baseline', array() ) );
+			if ( ! $previous_baseline && SiteAssure_Utils::monitored_form_provider_counts() && get_option( 'siteassure_form_baseline', array() ) ) {
 				$previous_baseline = array(
 					'legacy' => array(
 						'name'   => __( 'Previously monitored form system', 'site-assurance' ),
@@ -1760,7 +1802,8 @@ class SiteAssure_Scanner {
 					'forms',
 					'info',
 					__( 'Form systems', 'site-assurance' ),
-					__( 'No supported form plugin was detected.', 'site-assurance' )
+					__( 'No supported form plugin was detected.', 'site-assurance' ),
+					array( 'notification_suppressed' => ! SiteAssure_Utils::monitored_form_provider_counts(), 'suppression_reason' => 'unused_form_provider' )
 				),
 			);
 		}
@@ -1789,7 +1832,7 @@ class SiteAssure_Scanner {
 			/* translators: %d: form count. */ _n( '%d published content item references a supported form.', '%d published content items reference supported forms.', $total_references, 'site-assurance' ),
 			$total_references
 		);
-		$checks[] = $this->check( 'form_systems', 'forms', 'pass', __( 'Form systems detected', 'site-assurance' ), implode( ' ', $message_parts ), array( 'systems' => $systems ) );
+		$checks[] = $this->check( 'form_systems', 'forms', 'pass', __( 'Form systems detected', 'site-assurance' ), implode( ' ', $message_parts ), array( 'systems' => $systems, 'notification_suppressed' => ! SiteAssure_Utils::monitored_form_provider_counts() ) );
 
 		$detected_antispam = $this->form_auditor->get_detected_antispam_integration();
 		if ( ! $detected_antispam ) {
@@ -1835,7 +1878,7 @@ class SiteAssure_Scanner {
 		$assessment = SiteAssure_Challenge_Protection::monitoring_assessment( $challenge_inventory, $challenge_summary );
 		$checks[] = $this->check( 'form_challenge_protection', 'forms', $assessment['tone'], __( 'Form challenge protection', 'site-assurance' ), $assessment['message'], $assessment['details'] );
 
-		$previous_systems = get_option( 'siteassure_form_system_baseline', array() );
+		$previous_systems = $this->monitored_form_systems( (array) get_option( 'siteassure_form_system_baseline', array() ) );
 		$current_systems  = array();
 		foreach ( $systems as $system ) {
 			$current_systems[ $system['plugin'] ] = array(
@@ -1843,6 +1886,8 @@ class SiteAssure_Scanner {
 				'plugin' => sanitize_text_field( $system['plugin'] ),
 			);
 		}
+		$current_systems = $this->monitored_form_systems( $current_systems );
+		$unavailable_systems = array_diff_key( $previous_systems, $current_systems );
 		if ( is_array( $previous_systems ) && $previous_systems ) {
 			$missing_systems = array_diff_key( $previous_systems, $current_systems );
 			$absence        = $this->confirm_form_system_absence( $previous_systems, $current_systems );
@@ -1859,6 +1904,12 @@ class SiteAssure_Scanner {
 			}
 		} else {
 			$this->confirm_form_system_absence( array(), $current_systems );
+		}
+
+		if ( ! $unavailable_systems ) {
+			$checks[] = $this->check( 'form_systems_removed', 'forms', 'info', __( 'Monitored form providers', 'site-assurance' ),
+				__( 'No selected form provider is currently missing.', 'site-assurance' ),
+				array( 'notification_suppressed' => ! SiteAssure_Utils::monitored_form_provider_counts(), 'suppression_reason' => 'unused_form_provider' ) );
 		}
 
 		$all_forms     = array();
@@ -1894,13 +1945,7 @@ class SiteAssure_Scanner {
 				if ( $this->is_optional_builder_form_provider( $provider_id ) ) {
 					continue;
 				}
-				$checks[] = $this->check(
-					'form_inventory_' . $provider_id,
-					'forms',
-					'warning',
-					sprintf( /* translators: %s: form provider name or names. */ __( '%s has no configured forms', 'site-assurance' ), $provider_name ),
-					sprintf( /* translators: %s: form provider name or names. */ __( '%s is active, but no saved forms were found.', 'site-assurance' ), $provider_name )
-				);
+				$checks[] = $this->empty_form_inventory_check( $provider_id, $provider_name );
 				continue;
 			}
 
@@ -2376,6 +2421,27 @@ class SiteAssure_Scanner {
 		}
 
 		return $systems;
+	}
+
+	/** Limit provider availability to explicit selected forms, never installed inventory. */
+	private function monitored_form_systems( $systems ) {
+		$counts = SiteAssure_Utils::monitored_form_provider_counts();
+		$owners = array();
+		foreach ( $this->form_auditor->get_adapters() as $adapter ) $owners[ $adapter->get_plugin_file() ] = $adapter->get_id();
+		return array_filter( (array) $systems, static function ( $system ) use ( $counts, $owners ) {
+			$file = $system['plugin'] ?? '';
+			if ( 'legacy' === $file ) return (bool) $counts;
+			$provider = SiteAssure_Utils::form_provider_for_plugin( $file ) ?: ( $owners[ $file ] ?? '' );
+			return $provider && ! empty( $counts[ $provider ] );
+		} );
+	}
+
+	/** An empty provider is inventory information, not evidence of a broken form. */
+	private function empty_form_inventory_check( $provider_id, $provider_name ) {
+		return $this->check( 'form_inventory_' . $provider_id, 'forms', 'info',
+			sprintf( __( '%s form inventory', 'site-assurance' ), $provider_name ),
+			sprintf( __( '%s is installed; no forms have been configured.', 'site-assurance' ), $provider_name ),
+			array( 'provider' => $provider_id, 'notification_suppressed' => true, 'suppression_reason' => 'unused_form_provider' ) );
 	}
 
 	/**
@@ -2887,11 +2953,11 @@ class SiteAssure_Scanner {
 		return in_array( sanitize_key( $provider_id ), array( 'divi', 'elementor' ), true );
 	}
 
-	/** Whether an older scan reported the retired empty-builder-form warning. */
-	private function is_retired_builder_form_inventory_check( $check ) {
+	/** Empty provider inventories are informational, including old stored warnings. */
+	private function is_retired_empty_form_inventory_check( $check ) {
 		$id = isset( $check['id'] ) ? sanitize_key( $check['id'] ) : '';
 
-		return in_array( $id, array( 'form_inventory_divi', 'form_inventory_elementor' ), true );
+		return in_array( $id, array( 'form_inventory_cf7', 'form_inventory_wpforms', 'form_inventory_gravityforms', 'form_inventory_formidable', 'form_inventory_ninjaforms', 'form_inventory_divi', 'form_inventory_elementor' ), true );
 	}
 
 	/**
@@ -3020,10 +3086,10 @@ class SiteAssure_Scanner {
 				// Protected components are reconciled above against the current selection and runtime state.
 				continue;
 			}
-			if ( $this->is_retired_builder_form_inventory_check( $old_check ) ) {
+			if ( $this->is_retired_empty_form_inventory_check( $old_check ) ) {
 				$details = isset( $old_check['details'] ) && is_array( $old_check['details'] ) ? $old_check['details'] : array();
 				$details['notification_suppressed'] = true;
-				$details['suppression_reason']      = 'optional_builder_form_provider_unused';
+				$details['suppression_reason']      = 'unused_form_provider';
 				$this->record_resolved_issue(
 					$changes,
 					$old_check,
@@ -3031,8 +3097,8 @@ class SiteAssure_Scanner {
 						'id'       => isset( $old_check['id'] ) ? $old_check['id'] : $id,
 						'category' => 'forms',
 						'status'   => 'pass',
-						'title'    => isset( $old_check['title'] ) ? $old_check['title'] : __( 'Optional builder form inventory', 'site-assurance' ),
-						'message'  => __( 'No native page-builder forms are configured, which is a valid website configuration. The former inventory warning was closed.', 'site-assurance' ),
+						'title'    => isset( $old_check['title'] ) ? $old_check['title'] : __( 'Form provider inventory', 'site-assurance' ),
+						'message'  => __( 'An unused form provider is optional. The former inventory warning was closed; selected forms remain monitored separately.', 'site-assurance' ),
 						'details'  => $details,
 					)
 				);
@@ -3242,17 +3308,12 @@ class SiteAssure_Scanner {
 			}
 		}
 
-		$systems = $this->detect_form_systems();
-		if ( $systems ) {
-			$system_baseline = array();
-			foreach ( $systems as $system ) {
-				$system_baseline[ $system['plugin'] ] = array(
-					'name'   => sanitize_text_field( $system['name'] ),
-					'plugin' => sanitize_text_field( $system['plugin'] ),
-				);
-			}
-			update_option( 'siteassure_form_system_baseline', $system_baseline, false );
+		$previous_system_baseline = (array) get_option( 'siteassure_form_system_baseline', array() );
+		$system_baseline = $this->monitored_form_systems( $previous_system_baseline );
+		foreach ( $this->monitored_form_systems( $this->detect_form_systems() ) as $system ) {
+			$system_baseline[ $system['plugin'] ] = array( 'name' => sanitize_text_field( $system['name'] ), 'plugin' => sanitize_text_field( $system['plugin'] ) );
 		}
+		if ( $system_baseline !== $previous_system_baseline ) update_option( 'siteassure_form_system_baseline', $system_baseline, false );
 
 		if ( $this->form_auditor->supports_any_form_provider() ) {
 			$current_baseline  = $this->form_auditor->get_form_baseline();

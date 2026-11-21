@@ -400,6 +400,7 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 			$this->walk( $data, $post, $forms );
 		}
 
+		$migrated = $this->manager->migrate_elementor_form_identities( $forms );
 		$this->manager->resolve_tracked_provider_ids( $this->get_id(), array_keys( $forms ) );
 		$out = array();
 		foreach ( $forms as $form ) {
@@ -407,6 +408,7 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 			$out[] = $this->finalize_form( $form );
 		}
 		$this->forms_cache = $out;
+		if ( $migrated ) do_action( 'siteassure_form_settings_changed' );
 		return $out;
 	}
 
@@ -454,12 +456,9 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 				return new WP_Error( 'no_fields', $is_atomic ? __( 'No testable Elementor Atomic fields were found.', 'site-assurance' ) : __( 'No testable Elementor fields were found.', 'site-assurance' ) );
 			}
 
-			$selector = $is_atomic
-				? 'form[data-e-type="e-form"][data-id="' . $id . '"], form[data-element_type="e-form"][data-id="' . $id . '"]'
-				: 'form.elementor-form:has(input[name="form_id"][value="' . $id . '"])';
-			$submit_selector = $is_atomic
-				? 'form[data-e-type="e-form"][data-id="' . $id . '"] button[type="submit"], form[data-e-type="e-form"][data-id="' . $id . '"] input[type="submit"], form[data-element_type="e-form"][data-id="' . $id . '"] button[type="submit"], form[data-element_type="e-form"][data-id="' . $id . '"] input[type="submit"]'
-				: $selector . ' button[type="submit"]';
+			$selectors = SiteAssure_Utils::elementor_form_selectors( $id, $is_atomic );
+			$selector = $selectors['form'];
+			$submit_selector = $selectors['submit'];
 			$suppressed_actions = isset( $form['_suppressed_actions'] ) && is_array( $form['_suppressed_actions'] ) ? $form['_suppressed_actions'] : array();
 			$configured_actions = isset( $form['_configured_actions'] ) && is_array( $form['_configured_actions'] ) ? $form['_configured_actions'] : array();
 			return array(
@@ -515,7 +514,7 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 			$kind  = in_array( $type, array( 'upload', 'file' ), true ) ? 'file' : ( 'acceptance' === $type ? 'checkbox' : ( in_array( $type, array( 'textarea', 'email', 'tel', 'number', 'url', 'date', 'time', 'select', 'radio', 'checkbox', 'hidden' ), true ) ? $type : 'text' ) );
 			$value = 'email' === $kind
 				? sanitize_email( $inbox_address )
-				: ( 'number' === $kind || 'checkbox' === $kind ? '1' : ( 'date' === $kind ? gmdate( 'Y-m-d' ) : ( 'time' === $kind ? '10:00' : 'SiteAssure Elementor test' ) ) );
+				: ( 'tel' === $kind ? '4165550142' : ( 'url' === $kind ? 'https://example.com/' : ( 'number' === $kind || 'checkbox' === $kind ? '1' : ( 'date' === $kind ? gmdate( 'Y-m-d' ) : ( 'time' === $kind ? '10:00' : 'SiteAssure Elementor test' ) ) ) ) );
 			$profile_field = array(
 				'name'     => 'form_fields[' . $custom . ']',
 				'selector' => '#form-field-' . $custom . ', [name="form_fields[' . $custom . ']"], [name="form_fields[' . $custom . '][]"]',
@@ -580,9 +579,10 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 
 	/** Return a form identifier from an Elementor record. */
 	private function record_id( $record ) {
-		return is_object( $record ) && method_exists( $record, 'get_form_settings' )
-			? sanitize_text_field( (string) $record->get_form_settings( 'id' ) )
-			: '';
+		$id = is_object( $record ) && method_exists( $record, 'get_form_settings' )
+			? sanitize_text_field( (string) $record->get_form_settings( 'id' ) ) : '';
+		$document = isset( $_POST['post_id'] ) && is_scalar( $_POST['post_id'] ) ? absint( $_POST['post_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Elementor has validated the record's owning document.
+		return $this->manager->elementor_event_form_id( $id, $document );
 	}
 
 	/** Return a form label from an Elementor record. */
@@ -600,7 +600,7 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 			}
 
 			if ( isset( $node['widgetType'] ) && 'form' === $node['widgetType'] ) {
-				$id       = sanitize_text_field( isset( $node['id'] ) ? $node['id'] : '' );
+				$id       = SiteAssure_Utils::elementor_form_identity( $post->ID, $node['id'] ?? '' );
 				$settings = isset( $node['settings'] ) && is_array( $node['settings'] ) ? $node['settings'] : array();
 				if ( ! $id ) {
 					continue;
@@ -673,7 +673,7 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 					'id'          => absint( $post->ID ),
 					'title'       => sanitize_text_field( $post->post_title ),
 					'type'        => sanitize_key( $post->post_type ),
-					'url'         => 'elementor_library' === $post->post_type ? '' : SiteAssure_Utils::form_page_permalink( $post->ID ),
+					'url'         => 'elementor_library' === $post->post_type || 'publish' !== $post->post_status || ! empty( $post->post_password ) ? '' : SiteAssure_Utils::form_page_permalink( $post->ID ),
 					'is_template' => 'elementor_library' === $post->post_type,
 				);
 			}
@@ -697,7 +697,7 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 
 	/** Collect an Atomic Form and its request-safe controlled-test contract. */
 	private function collect_atomic_form( $node, $post, &$forms ) {
-		$id = sanitize_text_field( isset( $node['id'] ) ? $node['id'] : '' );
+		$id = SiteAssure_Utils::elementor_form_identity( $post->ID, $node['id'] ?? '' );
 		if ( ! $id ) {
 			return;
 		}
@@ -777,7 +777,7 @@ class SiteAssure_Form_Adapter_Elementor extends SiteAssure_Form_Adapter_Abstract
 			'id'          => absint( $post->ID ),
 			'title'       => sanitize_text_field( $post->post_title ),
 			'type'        => sanitize_key( $post->post_type ),
-			'url'         => 'elementor_library' === $post->post_type ? '' : SiteAssure_Utils::form_page_permalink( $post->ID ),
+			'url'         => 'elementor_library' === $post->post_type || 'publish' !== $post->post_status || ! empty( $post->post_password ) ? '' : SiteAssure_Utils::form_page_permalink( $post->ID ),
 			'is_template' => 'elementor_library' === $post->post_type,
 		);
 	}

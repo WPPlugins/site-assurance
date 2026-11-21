@@ -1015,6 +1015,71 @@ class SiteAssure_Utils {
 		return ! empty( $parts['host'] ) && ! empty( $parts['scheme'] ) && empty( $parts['user'] ) && empty( $parts['pass'] ) ? $url : '';
 	}
 
+	/** Elementor widget IDs are unique within their owning document, not a website. */
+	public static function elementor_form_identity( $document_id, $widget_id ) {
+		$document_id = absint( $document_id );
+		$widget_id = is_scalar( $widget_id ) ? (string) $widget_id : '';
+		return $document_id && preg_match( '/^[A-Za-z0-9_-]{1,50}$/D', $widget_id )
+			? 'p' . $document_id . '_' . $widget_id : '';
+	}
+
+	/** Return the native AJAX identity separately from SiteAssure's stable identity. */
+	public static function elementor_form_identity_parts( $identity ) {
+		$identity = is_scalar( $identity ) ? (string) $identity : '';
+		if ( preg_match( '/^p([1-9][0-9]{0,19})_([A-Za-z0-9_-]{1,50})$/D', $identity, $matches ) ) {
+			return array( 'document_id' => $matches[1], 'widget_id' => $matches[2] );
+		}
+		return array( 'document_id' => '', 'widget_id' => preg_match( '/^[A-Za-z0-9_-]{1,80}$/D', $identity ) ? $identity : '' );
+	}
+
+	/** Build selectors that cannot match a copied widget in another document. */
+	public static function elementor_form_selectors( $identity, $atomic = false ) {
+		$parts = self::elementor_form_identity_parts( $identity );
+		$id = $parts['widget_id'];
+		$owner = $parts['document_id'] ? ':has(input[name="post_id"][value="' . $parts['document_id'] . '"])' : '';
+		$forms = $atomic
+			? array( 'form[data-e-type="e-form"][data-id="' . $id . '"]' . $owner, 'form[data-element_type="e-form"][data-id="' . $id . '"]' . $owner )
+			: array( 'form.elementor-form:has(input[name="form_id"][value="' . $id . '"])' . $owner );
+		if ( $atomic && $parts['document_id'] ) {
+			// Atomic's native getPostId() reads the nearest Elementor document wrapper.
+			$document = '[data-elementor-id="' . $parts['document_id'] . '"]';
+			$forms = array( $document . ' form[data-e-type="e-form"][data-id="' . $id . '"]:not(' . $document . ' [data-elementor-id] form)' );
+		}
+		$submit = array();
+		foreach ( $forms as $form ) {
+			$submit[] = $form . ' button[type="submit"]';
+			if ( $atomic ) $submit[] = $form . ' input[type="submit"]';
+		}
+		return array( 'form' => implode( ', ', $forms ), 'submit' => implode( ', ', $submit ) );
+	}
+
+	/** Count explicit form selections without querying provider inventories. */
+	public static function monitored_form_provider_counts( $settings = null ) {
+		$settings = null === $settings ? self::get_settings() : $settings;
+		$keys = (array) ( $settings['tracked_forms'] ?? array() );
+		if ( ! $keys ) foreach ( (array) ( $settings['tracked_cf7_forms'] ?? array() ) as $id ) if ( absint( $id ) ) $keys[] = 'cf7:' . absint( $id );
+		$counts = array();
+		foreach ( array_unique( $keys ) as $key ) {
+			if ( ! is_string( $key ) || ! preg_match( '/^(cf7|wpforms|gravityforms|formidable|elementor|divi|ninjaforms):([A-Za-z0-9_-]{1,100})$/D', $key, $match ) || '0' === $match[2] ) continue;
+			$counts[ $match[1] ] = ( $counts[ $match[1] ] ?? 0 ) + 1;
+		}
+		return $counts;
+	}
+
+	/** Canonical plugin ownership used by selection and provider-availability policy. */
+	public static function form_provider_for_plugin( $file ) {
+		$map = array(
+			'contact-form-7/wp-contact-form-7.php' => 'cf7',
+			'gravityforms/gravityforms.php' => 'gravityforms',
+			'wpforms-lite/wpforms.php' => 'wpforms', 'wpforms/wpforms.php' => 'wpforms',
+			'formidable/formidable.php' => 'formidable', 'formidable-pro/formidable-pro.php' => 'formidable',
+			'ninja-forms/ninja-forms.php' => 'ninjaforms',
+			'elementor-pro/elementor-pro.php' => 'elementor',
+			'divi/style.css' => 'divi',
+		);
+		return $map[ strtolower( (string) $file ) ] ?? '';
+	}
+
 	/** Resolve a monitored page or form placement in the content's own language. */
 	public static function form_page_permalink( $post_id ) {
 		$post_id = absint( $post_id );

@@ -156,7 +156,9 @@ class SiteAssure_Capabilities {
 
 			$family         = $this->classify_plugin_family( $file, $data );
 			$is_selected    = in_array( $file, $selected, true );
-			$auto_protected = $this->is_automatic_protection_type( $file, $data ) && ( $this->is_plugin_active( $file ) || $is_selected );
+			$provider       = SiteAssure_Utils::form_provider_for_plugin( $file );
+			$tracked_count  = $provider ? ( SiteAssure_Utils::monitored_form_provider_counts( $settings )[ $provider ] ?? 0 ) : 0;
+			$auto_protected = $this->is_automatic_protection_type( $file, $data ) && ( $this->is_plugin_active( $file ) || $is_selected || $tracked_count );
 			$rows[] = array(
 				'file'            => $file,
 				'name'            => ! empty( $data['Name'] ) ? sanitize_text_field( $data['Name'] ) : $this->plugin_name( $file ),
@@ -164,7 +166,8 @@ class SiteAssure_Capabilities {
 				'active'          => $this->is_plugin_active( $file ),
 				'protected'       => $is_selected || $auto_protected,
 				'auto_protected'  => $auto_protected,
-				'required'        => false,
+				'required'        => $tracked_count > 0,
+				'monitored_form_count' => $tracked_count,
 				'recommended'     => $this->is_recommended_plugin( $file, $settings ),
 				'family_id'       => $family ? $family['id'] : '',
 				'family_name'     => $family ? $family['name'] : '',
@@ -216,7 +219,9 @@ class SiteAssure_Capabilities {
 
 		$files = array();
 		foreach ( get_plugins() as $file => $data ) {
-			if ( SITEASSURE_BASENAME === $file || ! $this->is_plugin_active( $file ) ) {
+			$provider = SiteAssure_Utils::form_provider_for_plugin( $file );
+			$required = $provider && ! empty( SiteAssure_Utils::monitored_form_provider_counts()[ $provider ] );
+			if ( SITEASSURE_BASENAME === $file || ( ! $required && ! $this->is_plugin_active( $file ) ) ) {
 				continue;
 			}
 			if ( $this->is_automatic_protection_type( $file, $data ) ) {
@@ -1297,6 +1302,10 @@ class SiteAssure_Capabilities {
 		if ( ! in_array( $plugin, (array) $settings['protected_plugins'], true ) ) {
 			return new WP_Error( 'protected_plugin_not_monitored', __( 'This plugin is no longer selected for monitoring.', 'site-assurance' ) );
 		}
+		$provider = SiteAssure_Utils::form_provider_for_plugin( $plugin );
+		if ( $provider && ! empty( SiteAssure_Utils::monitored_form_provider_counts( $settings )[ $provider ] ) ) {
+			return new WP_Error( 'protected_plugin_required_by_forms', __( 'This provider is required by forms selected for monitoring. Stop monitoring those forms before removing provider protection.', 'site-assurance' ) );
+		}
 		$installed = false;
 		foreach ( $this->get_plugin_inventory() as $item ) {
 			if ( empty( $item['file'] ) || $item['file'] !== $plugin ) {
@@ -1330,18 +1339,15 @@ class SiteAssure_Capabilities {
 		$directory = strtolower( dirname( $file ) );
 		$name      = strtolower( isset( $data['Name'] ) ? (string) $data['Name'] : '' );
 		$haystack  = $file . ' ' . $directory . ' ' . $name;
+		$provider = SiteAssure_Utils::form_provider_for_plugin( $file );
+		if ( in_array( $provider, array( 'cf7', 'gravityforms', 'wpforms', 'formidable', 'ninjaforms' ), true ) ) {
+			return ! empty( SiteAssure_Utils::monitored_form_provider_counts()[ $provider ] );
+		}
 
 		if ( in_array(
 			$file,
 			array(
 				'woocommerce/woocommerce.php',
-				'contact-form-7/wp-contact-form-7.php',
-				'gravityforms/gravityforms.php',
-				'ninja-forms/ninja-forms.php',
-				'formidable/formidable.php',
-				'formidable-pro/formidable-pro.php',
-				'wpforms-lite/wpforms.php',
-				'wpforms/wpforms.php',
 				'akismet/akismet.php',
 			),
 			true

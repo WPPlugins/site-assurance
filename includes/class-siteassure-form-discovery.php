@@ -77,6 +77,18 @@ class SiteAssure_Form_Discovery {
 		if ( $state['outbox'] ) $this->schedule_delivery();
 	}
 
+	/** Identity repairs must not announce existing copied forms as new discoveries. */
+	public function rebaseline_after_identity_upgrade() {
+		$state = $this->state();
+		$state['initialized'] = false;
+		$state['baseline_requested_at'] = 0;
+		$state['baseline_completed_at'] = 0;
+		$state['outbox'] = array();
+		$state['notice'] = array();
+		$state['required_generation'] = SiteAssure_Form_Auditor::FRONTEND_FORM_EXTRACTOR_VERSION . ':' . SiteAssure_Form_Auditor::FRONTEND_FORM_DISCOVERY_VERSION;
+		update_option( self::OPTION_STATE, $state, false );
+	}
+
 	private function schedule_baseline() {
 		if ( ! wp_next_scheduled( 'siteassure_form_discovery_baseline' ) ) wp_schedule_single_event( time() + 30, 'siteassure_form_discovery_baseline' );
 	}
@@ -161,6 +173,12 @@ class SiteAssure_Form_Discovery {
 		}
 		try {
 			$state = $this->state();
+			if ( ! empty( $state['required_generation'] ) ) {
+				foreach ( (array) $discovery['observations'] as $observation ) {
+					if ( ( $observation['generation'] ?? '' ) !== $state['required_generation'] ) return;
+				}
+				unset( $state['required_generation'] );
+			}
 			$placements = $this->placements( $map );
 			$baseline = ! $state['initialized'];
 			$observations = (array) ( $discovery['observations'] ?? array() );
