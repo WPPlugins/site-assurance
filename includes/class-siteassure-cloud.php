@@ -1739,7 +1739,7 @@ class SiteAssure_Cloud {
 					'product_candidates'     => $candidates,
 					'cart_url'               => esc_url_raw( $profile['cart_url'] ),
 					'checkout_url'           => esc_url_raw( $profile['checkout_url'] ),
-					'context_url'            => esc_url_raw( rest_url( 'site-assurance/v1/checkout-context' ) ),
+					'context_url'            => esc_url_raw( SiteAssure_REST::checkout_context_url() ),
 					'language'               => sanitize_text_field( $profile['language'] ),
 					'currency'               => sanitize_text_field( $profile['currency'] ),
 					'store_currency'         => $store_currency ? $store_currency : sanitize_text_field( $profile['currency'] ),

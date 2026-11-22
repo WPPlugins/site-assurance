@@ -817,6 +817,12 @@ class SiteAssure_Capabilities {
 		}
 
 		$snapshot = (array) get_option( 'siteassure_pending_update_snapshot', array() );
+		if ( ! empty( $snapshot['next_check_at'] ) ) {
+			$snapshot['active_plugins'] = array_values( array_unique( array_merge( (array) $snapshot['active_plugins'], $this->get_active_plugins() ) ) );
+			$snapshot['created_at'] = time();
+			unset( $snapshot['next_check_at'] );
+			wp_clear_scheduled_hook( 'siteassure_post_update_assurance' );
+		}
 		if ( empty( $snapshot['created_at'] ) || absint( $snapshot['created_at'] ) < time() - 15 * MINUTE_IN_SECONDS ) {
 			$snapshot = array(
 				'created_at'     => time(),
@@ -859,6 +865,11 @@ class SiteAssure_Capabilities {
 		}
 
 		$snapshot = (array) get_option( 'siteassure_pending_update_snapshot', array() );
+		if ( ! empty( $snapshot['next_check_at'] ) ) {
+			$snapshot['active_plugins'] = array_values( array_unique( array_merge( (array) $snapshot['active_plugins'], $this->get_active_plugins() ) ) );
+			unset( $snapshot['next_check_at'] );
+			wp_clear_scheduled_hook( 'siteassure_post_update_assurance' );
+		}
 		if ( empty( $snapshot ) ) {
 			$snapshot = array(
 				'created_at'     => time(),
@@ -909,6 +920,9 @@ class SiteAssure_Capabilities {
 	 */
 	public function maybe_run_overdue_post_update_assurance() {
 		$snapshot = (array) get_option( 'siteassure_pending_update_snapshot', array() );
+		if ( ! empty( $snapshot['next_check_at'] ) && absint( $snapshot['next_check_at'] ) > time() ) {
+			return;
+		}
 		if ( empty( $snapshot['completed_at'] ) || absint( $snapshot['completed_at'] ) > time() - 75 ) {
 			return;
 		}
@@ -934,23 +948,36 @@ class SiteAssure_Capabilities {
 			if ( empty( $snapshot ) ) {
 				return;
 			}
+			if ( ! empty( $snapshot['next_check_at'] ) && absint( $snapshot['next_check_at'] ) > time() ) {
+				return;
+			}
 
 			$current_active  = $this->get_active_plugins();
 			$before_active   = isset( $snapshot['active_plugins'] ) ? (array) $snapshot['active_plugins'] : array();
 			$before_protected= isset( $snapshot['protected'] ) && is_array( $snapshot['protected'] ) ? $snapshot['protected'] : array();
 			$lost            = array_values( array_diff( $before_active, $current_active ) );
 			$issues          = array();
+			$pending_lost    = array();
+			foreach ( array_intersect( $before_active, $current_active ) as $plugin ) {
+				$this->clear_plugin_inactive_observation( $plugin );
+			}
 
 			foreach ( $lost as $plugin ) {
 				if ( SITEASSURE_BASENAME === $plugin ) {
 					continue;
 				}
 				$critical = $this->is_protected_plugin( $plugin );
-				// The active_plugins option can be momentarily stale while an updater or
-				// persistent object cache settles. Explicit protected-plugin deactivations
-				// are handled by plugin_state_changed(); inferred protected loss is
-				// confirmed first. Existing unprotected post-update warnings are unchanged.
-				if ( $critical && ! $this->plugin_inactive_is_confirmed( $plugin ) ) {
+				// An update/cache/filter may briefly omit an active plugin. A loaded
+				// main file or the activation API overrides that inventory miss. License
+				// status is deliberately unrelated to WordPress activation status.
+				if ( $this->is_plugin_active( $plugin ) || $this->plugin_file_is_loaded( $plugin ) ) {
+					$this->clear_plugin_inactive_observation( $plugin );
+					continue;
+				}
+				// Confirm ALL inferred losses in a later request, including plugins
+				// outside the protected list (for example ARPrice Lite/Premium).
+				if ( ! $this->plugin_inactive_is_confirmed( $plugin ) ) {
+					$pending_lost[] = $plugin;
 					continue;
 				}
 				$issues[] = array(
@@ -1023,7 +1050,7 @@ class SiteAssure_Capabilities {
 					$issues,
 					'post_update'
 				);
-			} else {
+			} elseif ( ! $pending_lost ) {
 				$this->logger->log_event(
 					'post_update_assurance_passed',
 					'pass',
@@ -1042,8 +1069,19 @@ class SiteAssure_Capabilities {
 			}
 
 			$this->store_protected_runtime( $this->evaluate() );
-			delete_option( 'siteassure_pending_update_snapshot' );
 			wp_clear_scheduled_hook( 'siteassure_post_update_assurance' );
+			if ( $pending_lost ) {
+				// Retain only unconfirmed losses, so the follow-up cannot repeat
+				// alerts already sent for other update or scan findings.
+				$snapshot['active_plugins'] = $pending_lost;
+				$snapshot['protected']      = $this->evaluate();
+				$snapshot['scan_issues']    = $this->scan_issue_signatures( $scan );
+				$snapshot['next_check_at']  = time() + self::INACTIVE_CONFIRMATION_SECONDS;
+				update_option( 'siteassure_pending_update_snapshot', $snapshot, false );
+				wp_schedule_single_event( $snapshot['next_check_at'], 'siteassure_post_update_assurance' );
+			} else {
+				delete_option( 'siteassure_pending_update_snapshot' );
+			}
 		} finally {
 			delete_transient( 'siteassure_post_update_running' );
 		}
@@ -1608,6 +1646,18 @@ class SiteAssure_Capabilities {
 		$plugins = array_values( array_unique( array_filter( array_map( 'sanitize_text_field', $plugins ) ) ) );
 		sort( $plugins );
 		return $plugins;
+	}
+
+	/** Loaded main-file evidence prevents request-filtered inventories causing false alerts. */
+	private function plugin_file_is_loaded( $plugin ) {
+		$path = WP_PLUGIN_DIR . '/' . ltrim( (string) $plugin, '/' );
+		$path = wp_normalize_path( realpath( $path ) ?: $path );
+		foreach ( get_included_files() as $included ) {
+			if ( $path === wp_normalize_path( realpath( $included ) ?: $included ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
