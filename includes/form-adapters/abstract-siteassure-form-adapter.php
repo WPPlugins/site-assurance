@@ -250,19 +250,20 @@ abstract class SiteAssure_Form_Adapter_Abstract implements SiteAssure_Form_Adapt
 		$placements     = array();
 
 		foreach ( (array) $rows as $row ) {
-			$content = (string) $row['post_content'];
-			if ( ! call_user_func( $matches, $content ) ) {
-				continue;
-			}
-
 			$is_template  = in_array( $row['post_type'], $template_types, true );
-			$placements[] = array(
-				'id'          => absint( $row['ID'] ),
-				'title'       => $row['post_title'] ? sanitize_text_field( $row['post_title'] ) : sprintf( /* translators: %d: record ID. */ __( 'Content #%d', 'site-assurance' ), absint( $row['ID'] ) ),
-				'type'        => sanitize_key( $row['post_type'] ),
-				'url'         => $is_template ? '' : SiteAssure_Utils::form_page_permalink( $row['ID'] ),
-				'is_template' => $is_template,
-			);
+			foreach ( SiteAssure_Utils::form_content_variants( $row['post_content'] ) as $language => $content ) {
+				if ( ! call_user_func( $matches, $content ) ) {
+					continue;
+				}
+				$placements[] = array(
+					'id'          => absint( $row['ID'] ),
+					'title'       => $row['post_title'] ? sanitize_text_field( $row['post_title'] ) : sprintf( /* translators: %d: record ID. */ __( 'Content #%d', 'site-assurance' ), absint( $row['ID'] ) ),
+					'type'        => sanitize_key( $row['post_type'] ),
+					'url'         => $is_template ? '' : SiteAssure_Utils::form_page_permalink( $row['ID'], $language ),
+					'language'    => $language,
+					'is_template' => $is_template,
+				);
+			}
 		}
 
 		return $placements;

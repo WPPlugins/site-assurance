@@ -197,6 +197,9 @@ class SiteAssure_Plugin {
 		SiteAssure_Activator::schedule_scan();
 		$this->capabilities->maybe_seed_defaults();
 		$this->fatal_assurance->reconcile_upgrade( $installed );
+		if ( version_compare( $installed, '0.22.11', '<' ) ) {
+			$this->form_auditor->upgrade_multilingual_form_discovery();
+		}
 		if ( version_compare( $installed, '0.22.08', '<' ) && SiteAssure_Utils::is_onboarding_complete()
 			&& ! wp_next_scheduled( 'siteassure_form_provider_policy_upgrade' ) ) {
 			wp_schedule_single_event( time() + 20, 'siteassure_form_provider_policy_upgrade' );

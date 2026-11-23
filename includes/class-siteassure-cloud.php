@@ -4171,34 +4171,7 @@ class SiteAssure_Cloud {
 
 	/** Preserve occurrence identity and a diagnostic excerpt without transmitting the stack trace or server path. */
 	public function fatal_event_evidence( $events ) {
-		$result = array();
-		foreach ( (array) $events as $event ) {
-			$context = (array) ( $event['context'] ?? array() );
-			$file = wp_normalize_path( (string) ( $context['file'] ?? '' ) );
-			$file = preg_match( '~(?:^|/)((?:wp-content|wp-includes|wp-admin)/[^\s]+)$~i', $file, $matches ) ? $matches[1] : basename( $file );
-			$message = preg_split( '/\s+Stack trace\s*:/i', (string) ( $event['message'] ?? '' ), 2 )[0];
-			$message = preg_replace( '/\b(?:password|passwd|token|client[_ -]?secret|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|cookie|nonce|authorization|signature)\s*[:=]\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)/i', '[redacted]', $message );
-			$message = preg_replace( '~\b(?:https?|ftp|mysql|postgres(?:ql)?|redis|mongodb(?:\+srv)?):\/\/[^\s<>"\']+~i', '[URL removed]', $message );
-			$message = preg_replace( '/\b(?:\d{1,3}\.){3}\d{1,3}\b/', '[address removed]', $message );
-			$message = preg_replace( '~(?<![\w/])(?:[A-Za-z]:[\\\\/]|/)[^\s<>"\'(),;]+~', '[path removed]', $message );
-			$result[] = array(
-				'id'          => absint( $event['id'] ?? 0 ),
-				'fingerprint' => $event['fingerprint'] ?? '',
-				'created_at'  => $event['created_at'] ?? '',
-				'occurred_at' => $this->mysql_to_iso( $event['created_at'] ?? '' ),
-				'title'       => SiteAssure_Utils::sanitize_monitoring_diagnostic( $event['title'] ?? '' ),
-				'message'     => SiteAssure_Utils::sanitize_monitoring_diagnostic( $message ),
-				'context'     => array(
-					'file'            => preg_match( '~^[\w./-]{1,300}$~', $file ) ? $file : '',
-					'line'            => absint( $context['line'] ?? 0 ),
-					'update_group_id' => sanitize_key( $context['update_group_id'] ?? '' ),
-					'fatal_group_id' => sanitize_key( $context['fatal_group_id'] ?? '' ),
-					'request_kind' => sanitize_key( $context['request_kind'] ?? 'unknown' ),
-					'request_method' => sanitize_key( $context['request_method'] ?? 'unknown' ),
-				),
-			);
-		}
-		return $result;
+		return SiteAssure_Utils::fatal_event_evidence( $events );
 	}
 
 	/**

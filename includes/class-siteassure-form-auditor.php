@@ -222,6 +222,7 @@ class SiteAssure_Form_Auditor {
 		add_action( 'init', array( $this, 'ensure_presence_retries' ), 25 );
 		add_action( 'siteassure_discover_form_placements_batch', array( $this, 'run_form_location_discovery_cron_batch' ) );
 		add_action( 'siteassure_upgrade_form_url_discovery', array( $this, 'upgrade_form_url_discovery' ) );
+		add_action( 'siteassure_upgrade_multilingual_form_discovery', array( $this, 'upgrade_multilingual_form_discovery' ) );
 		add_action( 'siteassure_discover_edited_form_page', array( $this, 'discover_edited_form_page' ), 10, 1 );
 		add_action( 'save_post_wpcf7_contact_form', array( $this, 'schedule_change_triggered_assurance' ), 30, 3 );
 		add_action( 'save_post', array( $this, 'schedule_form_discovery_for_post' ), 50, 3 );
@@ -6790,19 +6791,22 @@ class SiteAssure_Form_Auditor {
 		$template_types = $this->form_template_post_types();
 		$placements     = array();
 		foreach ( (array) $rows as $row ) {
-			if ( ! $this->content_references_cf7_form( (string) $row['post_content'], $form_id, $identifiers ) ) {
-				continue;
-			}
 			$post_type_object = get_post_type_object( $row['post_type'] );
 			$is_template = in_array( $row['post_type'], $template_types, true )
 				|| ( $post_type_object && ! is_post_type_viewable( $post_type_object ) );
-			$placements[] = array(
-				'id'          => absint( $row['ID'] ),
-				'title'       => $row['post_title'] ? sanitize_text_field( $row['post_title'] ) : sprintf( /* translators: %d: record ID. */ __( 'Content #%d', 'site-assurance' ), absint( $row['ID'] ) ),
-				'type'        => sanitize_key( $row['post_type'] ),
-				'url'         => $is_template ? '' : SiteAssure_Utils::form_page_permalink( $row['ID'] ),
-				'is_template' => $is_template,
-			);
+			foreach ( SiteAssure_Utils::form_content_variants( $row['post_content'] ) as $language => $content ) {
+				if ( ! $this->content_references_cf7_form( $content, $form_id, $identifiers ) ) {
+					continue;
+				}
+				$placements[] = array(
+					'id'          => absint( $row['ID'] ),
+					'title'       => $row['post_title'] ? sanitize_text_field( $row['post_title'] ) : sprintf( /* translators: %d: record ID. */ __( 'Content #%d', 'site-assurance' ), absint( $row['ID'] ) ),
+					'type'        => sanitize_key( $row['post_type'] ),
+					'url'         => $is_template ? '' : SiteAssure_Utils::form_page_permalink( $row['ID'], $language ),
+					'language'    => $language,
+					'is_template' => $is_template,
+				);
+			}
 		}
 
 		return $this->merge_rendered_form_placements( 'cf7', $form_id, $placements, $identifiers );
@@ -6880,31 +6884,36 @@ class SiteAssure_Form_Auditor {
 			$this->remove_form_discovery_post( absint( $post_id ) );
 			return;
 		}
-		$url = SiteAssure_Utils::sanitize_form_monitor_url( SiteAssure_Utils::form_page_permalink( $post_id ) );
-		if ( ! $url ) {
+		$urls = SiteAssure_Utils::form_page_language_urls( $post_id );
+		if ( ! $urls ) {
 			return;
 		}
 		$cache = get_option( 'siteassure_form_frontend_url_cache_v5', array() );
-		unset( $cache[ md5( strtolower( untrailingslashit( $url ) ) ) ] );
+		foreach ( $urls as $url ) {
+			unset( $cache[ md5( strtolower( untrailingslashit( $url ) ) ) ] );
+		}
 		update_option( 'siteassure_form_frontend_url_cache_v5', $cache, false );
 		$state = get_option( 'siteassure_form_frontend_discovery_state_v5', array() );
 		if ( ! is_array( $state ) || ! empty( $state['complete'] ) || ! isset( $state['targets'] ) ) {
 			$state = array( 'targets' => array(), 'offset' => 0, 'map' => $this->get_frontend_form_placement_map(),
 				'mode' => 'smart', 'incremental' => true, 'started_at' => time(), 'complete' => false, 'failures' => 0, 'last_error' => '' );
 		}
-		$target = array( 'id' => absint( $post_id ), 'title' => sanitize_text_field( $post->post_title ),
-			'type' => sanitize_key( $post->post_type ), 'url' => $url, 'reason' => 'content_edit',
-			'modified' => (string) get_post_modified_time( 'U', true, $post_id ) );
-		$queued = false;
-		foreach ( $state['targets'] as $index => $existing ) {
-			if ( $index >= absint( $state['offset'] ?? 0 ) && (string) $existing['url'] === $url ) {
-				$state['targets'][ $index ] = $target;
-				$queued = true;
-				break;
+		foreach ( $urls as $language => $url ) {
+			$target = array( 'id' => absint( $post_id ), 'title' => sanitize_text_field( $post->post_title ),
+				'type' => sanitize_key( $post->post_type ), 'url' => $url, 'reason' => 'content_edit',
+				'language' => $language,
+				'modified' => (string) get_post_modified_time( 'U', true, $post_id ) );
+			$queued = false;
+			foreach ( $state['targets'] as $index => $existing ) {
+				if ( $index >= absint( $state['offset'] ?? 0 ) && (string) $existing['url'] === $url ) {
+					$state['targets'][ $index ] = $target;
+					$queued = true;
+					break;
+				}
 			}
-		}
-		if ( ! $queued ) {
-			$state['targets'][] = $target;
+			if ( ! $queued ) {
+				$state['targets'][] = $target;
+			}
 		}
 		$state['updated_at'] = time();
 		update_option( 'siteassure_form_frontend_discovery_state_v5', $state, false );
@@ -7057,7 +7066,35 @@ class SiteAssure_Form_Auditor {
 				$merged = array( $home => $merged[ $home ] ) + $merged;
 			}
 		}
-		return array_values( $merged );
+		// A language-dependent storage candidate must not displace an observed
+		// public location merely because it appeared first in the database query.
+		$languages = SiteAssure_Utils::wpglobus_form_languages();
+		if ( ! $languages ) {
+			return array_values( $merged );
+		}
+		$verified = array_filter( $merged, static function ( $placement ) { return ! empty( $placement['discovered_rendered'] ); } );
+		$preferred = array();
+		if ( $languages ) {
+			$settings = SiteAssure_Utils::get_settings();
+			$form_key = $this->form_key( $provider, $form_id );
+			$runtime = $this->get_form_runtime( $form_key );
+			$preferred_url = $settings['form_monitor_urls'][ $form_key ] ?? '';
+			if ( ! $preferred_url && 'pass' === ( $runtime['presence_status'] ?? '' ) ) {
+				$preferred_url = $runtime['presence_url'] ?? '';
+			}
+			$preferred_key = strtolower( untrailingslashit( (string) $preferred_url ) );
+			if ( $preferred_key && isset( $merged[ $preferred_key ] ) ) {
+				$preferred[ $preferred_key ] = $merged[ $preferred_key ];
+			}
+			foreach ( $languages as $language ) {
+				foreach ( $verified as $key => $placement ) {
+					if ( SiteAssure_Utils::form_url_language( $placement['url'] ?? '' ) === $language ) {
+						$preferred[ $key ] = $placement;
+					}
+				}
+			}
+		}
+		return array_values( $preferred + $verified + $merged );
 	}
 
 	/**
@@ -7263,7 +7300,7 @@ class SiteAssure_Form_Auditor {
 		$seen       = array();
 		$home_parts    = wp_parse_url( home_url( '/' ) );
 		$template_types = $this->form_template_post_types();
-		$add            = function ( $url, $post_id = 0, $title = '', $type = 'page', $reason = 'content' ) use ( &$targets, &$seen, $home_parts, $template_types ) {
+		$add_one        = function ( $url, $post_id = 0, $title = '', $type = 'page', $reason = 'content' ) use ( &$targets, &$seen, $home_parts, $template_types ) {
 			$type = sanitize_key( $type ) ?: 'page';
 			if ( in_array( $type, $template_types, true ) || ( $post_id && in_array( get_post_type( $post_id ), $template_types, true ) ) ) {
 				return;
@@ -7294,6 +7331,15 @@ class SiteAssure_Form_Auditor {
 				'reason'   => sanitize_key( $reason ) ?: 'content',
 				'modified' => $post_id ? (string) get_post_modified_time( 'U', true, $post_id ) : '',
 			);
+		};
+		$add = static function ( $url, $post_id = 0, $title = '', $type = 'page', $reason = 'content' ) use ( $add_one ) {
+			// Keep the original same-site boundary before resolving a menu/post ID.
+			if ( ! SiteAssure_Utils::sanitize_form_monitor_url( $url ) ) {
+				return;
+			}
+			foreach ( SiteAssure_Utils::form_page_language_urls( $post_id, $url ) as $localized_url ) {
+				$add_one( $localized_url, $post_id, $title, $type, $reason );
+			}
 		};
 
 		$front_id = absint( get_option( 'page_on_front' ) );
@@ -7424,6 +7470,24 @@ class SiteAssure_Form_Auditor {
 			: max( 100, absint( apply_filters( 'siteassure_form_location_discovery_smart_max_urls', 1000 ) ) );
 
 		return array_slice( $targets, 0, $max_urls );
+	}
+
+	/** Revisit all WPGlobus languages once, retaining the last known placement map. */
+	public function upgrade_multilingual_form_discovery() {
+		if ( ! SiteAssure_Utils::wpglobus_form_languages() ) {
+			return;
+		}
+		if ( get_transient( 'siteassure_form_frontend_discovery_lock_v5' ) ) {
+			if ( ! wp_next_scheduled( 'siteassure_upgrade_multilingual_form_discovery' ) ) {
+				wp_schedule_single_event( time() + MINUTE_IN_SECONDS, 'siteassure_upgrade_multilingual_form_discovery' );
+			}
+			return;
+		}
+		$this->clear_frontend_form_placement_cache( 0, true );
+		delete_option( 'siteassure_form_frontend_initial_discovery_v1' );
+		if ( ! wp_next_scheduled( 'siteassure_discover_form_placements_batch' ) ) {
+			wp_schedule_single_event( time() + 30, 'siteassure_discover_form_placements_batch' );
+		}
 	}
 
 	/** Rebuild unverified legacy placements once when upgrading URL attribution. */
@@ -7680,7 +7744,8 @@ class SiteAssure_Form_Auditor {
 						'url'         => $url,
 						'is_template' => false,
 					);
-					$placement_key = ! empty( $placement['id'] ) ? 'post:' . $placement['id'] : md5( strtolower( untrailingslashit( $url ) ) );
+					$language = SiteAssure_Utils::form_url_language( $url );
+					$placement_key = ! empty( $placement['id'] ) ? 'post:' . $placement['id'] . ( $language ? ':' . $language : '' ) : md5( strtolower( untrailingslashit( $url ) ) );
 					$map[ $provider ][ $key ][ $placement_key ] = $placement;
 				}
 			}
@@ -7688,12 +7753,14 @@ class SiteAssure_Form_Auditor {
 		$remove_url = function ( $target, $url, $match_post_id = true ) use ( &$map ) {
 			$target_id = absint( $target['id'] ?? 0 );
 			$url_key   = strtolower( untrailingslashit( (string) $url ) );
+			$language = SiteAssure_Utils::form_url_language( $url );
 			foreach ( $map as $provider => &$forms ) {
 				foreach ( $forms as $identifier => &$placements ) {
 					foreach ( $placements as $placement_key => $placement ) {
 						$placement_id  = absint( $placement['id'] ?? 0 );
 						$placement_url = strtolower( untrailingslashit( (string) ( $placement['url'] ?? '' ) ) );
-						if ( ( $match_post_id && $target_id && $placement_id === $target_id ) || ( $url_key && $placement_url === $url_key ) ) {
+						$same_language = ! $language || SiteAssure_Utils::form_url_language( $placement['url'] ?? '' ) === $language;
+						if ( ( $match_post_id && $target_id && $placement_id === $target_id && $same_language ) || ( $url_key && $placement_url === $url_key ) ) {
 							unset( $placements[ $placement_key ] );
 						}
 					}
@@ -7923,8 +7990,8 @@ class SiteAssure_Form_Auditor {
 					$placement['type']        = $post_type ?: $type;
 					$placement['url']         = $is_template ? '' : $url;
 					$placement['is_template'] = (bool) $is_template;
-					// One form placement per destination post; return/query variants of
-					// that post retain the latest verified URL rather than inflating pages.
+					// Keep one placement per destination post and WPGlobus language;
+					// query variants still retain only the latest verified URL.
 					$url_key = $placement['url'] ? strtolower( untrailingslashit( $placement['url'] ) ) : '';
 					if ( $url_key ) {
 						// A URL-only detection can later acquire a WordPress post ID.
@@ -7935,7 +8002,8 @@ class SiteAssure_Form_Auditor {
 							continue;
 						}
 					}
-					$key = $post_id ? 'post:' . $post_id : ( $url_key ?: 'post:0' );
+					$language = $url_key ? SiteAssure_Utils::form_url_language( $placement['url'] ) : '';
+					$key = $post_id ? 'post:' . $post_id . ( $language ? ':' . $language : '' ) : ( $url_key ?: 'post:0' );
 					$visible[ $provider ][ $identifier ][ $key ] = $placement;
 				}
 			}

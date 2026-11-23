@@ -31,8 +31,11 @@ class SiteAssure_Fatal_Assurance {
 		}
 		for ( $retry = 0; $retry < 3; ++$retry ) {
 			$old = get_option( 'siteassure_fatal_update_windows', null ); $windows = is_array( $old ) ? $old : array();
+			$start = absint( $snapshot['created_at'] );
+			$previous_start = absint( $windows[ $snapshot['fatal_update_id'] ]['started_at'] ?? 0 );
+			if ( $previous_start ) { $start = min( $start, $previous_start ); }
 			$windows[ $snapshot['fatal_update_id'] ] = array(
-				'id' => $snapshot['fatal_update_id'], 'started_at' => absint( $snapshot['created_at'] ),
+				'id' => $snapshot['fatal_update_id'], 'started_at' => $start,
 				'completed_at' => absint( isset( $snapshot['completed_at'] ) ? $snapshot['completed_at'] : 0 ),
 			);
 			$windows = array_filter( $windows, function( $window ) { return ! empty( $window['started_at'] ) && $window['started_at'] >= time() - DAY_IN_SECONDS; } );
@@ -72,6 +75,19 @@ class SiteAssure_Fatal_Assurance {
 		// Importing old evidence must not reset an already recorded completion.
 		if ( ! is_array( $known ) || $end > absint( $known['completed_at'] ?? 0 ) ) { self::observe_update( $snapshot ); }
 		update_option( 'siteassure_fatal_monitor_until', max( absint( get_option( 'siteassure_fatal_monitor_until', 0 ) ), $start + DAY_IN_SECONDS ), false );
+	}
+
+	/** Runtime change identity is retained independently of the post-update scan. */
+	public static function update_context( $at, $known_id = '' ) {
+		$windows = (array) get_option( 'siteassure_fatal_update_windows', array() );
+		foreach ( array_reverse( $windows, true ) as $window ) {
+			$start = absint( $window['started_at'] ?? 0 ); $end = absint( $window['completed_at'] ?? 0 );
+			if ( ! preg_match( '/^[a-f0-9]{40}$/D', $window['id'] ?? '' ) || ! $start || $start > $at || $start < time() - DAY_IN_SECONDS
+				|| ( $end && ( $end < $start || $end > time() ) ) ) { continue; }
+			if ( $known_id ? $window['id'] !== $known_id : $at > ( $end ? $end + self::DELAY : $start + self::WINDOW ) ) { continue; }
+			return array( 'id' => $window['id'], 'started_at' => $start, 'completed_at' => $end, 'first_at' => (int) $at );
+		}
+		return array();
 	}
 
 	/** Event rows use the WordPress timezone; upgrader windows use UTC epochs. */

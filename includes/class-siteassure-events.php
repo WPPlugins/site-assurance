@@ -851,7 +851,7 @@ class SiteAssure_Events {
 		$protected = $plugin ? $this->capabilities->is_protected_plugin( $plugin ) : false;
 		$signature = SiteAssure_Utils::fingerprint( array( $file, isset( $error['line'] ) ? $error['line'] : 0,
 			preg_split( '/\s+Stack trace:/i', $message, 2 )[0] ) );
-		$confirmation = class_exists( 'SiteAssure_Fatal_Impact' ) ? SiteAssure_Fatal_Impact::capture( $signature ) : ( class_exists( 'SiteAssure_Fatal_Assurance' ) ? SiteAssure_Fatal_Assurance::capture( $signature ) : array() );
+		$confirmation = class_exists( 'SiteAssure_Fatal_Impact' ) ? SiteAssure_Fatal_Impact::capture( $signature, null, null, null, array( 'fingerprint' => $fingerprint, 'title' => $title, 'message' => $message, 'context' => array( 'file' => $file, 'line' => absint( $error['line'] ?? 0 ) ) ) ) : ( class_exists( 'SiteAssure_Fatal_Assurance' ) ? SiteAssure_Fatal_Assurance::capture( $signature ) : array() );
 
 		$recorded = $this->logger->log_event(
 			'fatal_error',

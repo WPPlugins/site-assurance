@@ -41,6 +41,10 @@ class SiteAssure_Logger {
 			return false;
 		}
 
+		// TEXT columns cannot retain an unbounded fatal stack trace. The durable
+		// group excerpt is recorded separately before this activity insertion.
+		if ( 'fatal_error' === $event_type ) { $message = wp_html_excerpt( (string) $message, 12000, '…' ); $title = wp_html_excerpt( (string) $title, 250, '…' ); }
+
 		$result = $wpdb->insert(
 			$table,
 			array(

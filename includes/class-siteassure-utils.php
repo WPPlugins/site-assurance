@@ -1081,8 +1081,22 @@ class SiteAssure_Utils {
 	}
 
 	/** Resolve a monitored page or form placement in the content's own language. */
-	public static function form_page_permalink( $post_id ) {
+	public static function form_page_permalink( $post_id, $language = '' ) {
 		$post_id = absint( $post_id );
+		$languages = $language ? self::wpglobus_form_languages() : array();
+		if ( $post_id && in_array( $language, $languages, true ) ) {
+			$config = WPGlobus::Config();
+			$previous_language = $config->language;
+			try {
+				// Permalink extensions may translate the slug as well as the prefix.
+				// Scope the read, then restore the caller's language even on failure.
+				$config->language = $language;
+				$url = self::sanitize_monitor_url( get_permalink( $post_id ) );
+				return $url ? self::sanitize_form_monitor_url( WPGlobus_Utils::localize_url( $url, $language ) ) : '';
+			} finally {
+				$config->language = $previous_language;
+			}
+		}
 		$url     = $post_id ? self::sanitize_monitor_url( get_permalink( $post_id ) ) : '';
 		if ( ! $url || false === has_filter( 'wpml_permalink' ) ) {
 			return $url;
@@ -1095,6 +1109,73 @@ class SiteAssure_Utils {
 
 		// Full resolution uses the translated slug as well as the language URL prefix.
 		return self::sanitize_monitor_url( apply_filters( 'wpml_permalink', $url, $language['language_code'], true ) ) ?: $url;
+	}
+
+	/** Enabled WPGlobus languages, in a stable order independent of this request. */
+	public static function wpglobus_form_languages() {
+		if ( ! is_callable( array( 'WPGlobus', 'Config' ) )
+			|| ! is_callable( array( 'WPGlobus_Core', 'extract_text' ) )
+			|| ! is_callable( array( 'WPGlobus_Utils', 'localize_url' ) ) ) {
+			return array();
+		}
+		$config = WPGlobus::Config();
+		$languages = array_values( array_unique( array_filter( (array) ( $config->enabled_languages ?? array() ), static function ( $code ) {
+			return is_string( $code ) && (bool) preg_match( '/^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})?$/D', $code );
+		} ) ) );
+		$default = $config->default_language ?? '';
+		if ( in_array( $default, $languages, true ) ) {
+			$languages = array_merge( array( $default ), array_values( array_diff( $languages, array( $default ) ) ) );
+		}
+		return $languages;
+	}
+
+	/** Inspect translated content without rendering shortcodes or changing global language. */
+	public static function form_content_variants( $content ) {
+		$languages = self::wpglobus_form_languages();
+		if ( ! $languages ) {
+			return array( '' => (string) $content );
+		}
+		$variants = array();
+		foreach ( $languages as $language ) {
+			// extract_text retains shared markup and every matching language block.
+			// Older qTranslate-style records use WPGlobus's compatible text parser.
+			if ( false === strpos( (string) $content, '{:' )
+				&& preg_match( '/(?:\[:|<!--:|&lt;!--:)[a-z]{2}/', (string) $content )
+				&& is_callable( array( 'WPGlobus_Core', 'text_filter' ) ) ) {
+				$variants[ $language ] = (string) WPGlobus_Core::text_filter( $content, $language, WPGlobus::RETURN_EMPTY );
+			} else {
+				$variants[ $language ] = (string) WPGlobus_Core::extract_text( (string) $content, $language );
+			}
+		}
+		return $variants;
+	}
+
+	/** Queue each public language URL once, including secondary-language pages. */
+	public static function form_page_language_urls( $post_id, $url = '' ) {
+		$languages = self::wpglobus_form_languages();
+		if ( ! $languages ) {
+			$url = $url ? $url : self::form_page_permalink( $post_id );
+			return $url ? array( '' => $url ) : array();
+		}
+		$urls = array();
+		foreach ( $languages as $language ) {
+			$localized = $post_id ? self::form_page_permalink( $post_id, $language )
+				: self::sanitize_form_monitor_url( WPGlobus_Utils::localize_url( $url, $language ) );
+			if ( $localized ) {
+				$urls[ $language ] = $localized;
+			}
+		}
+		return $urls;
+	}
+
+	/** Identify a WPGlobus URL without relying on the current request language. */
+	public static function form_url_language( $url ) {
+		$languages = self::wpglobus_form_languages();
+		if ( ! $languages || ! is_callable( array( 'WPGlobus_Utils', 'extract_language_from_url' ) ) ) {
+			return '';
+		}
+		$language = WPGlobus_Utils::extract_language_from_url( $url );
+		return in_array( $language, $languages, true ) ? $language : $languages[0];
 	}
 
 	/** Validate an administrator-selected form page on this website. */
@@ -1238,6 +1319,48 @@ class SiteAssure_Utils {
 	 */
 	public static function sanitize_mail_error( $message ) {
 		return self::sanitize_mail_error_text( $message );
+	}
+
+	/** Bounded fatal excerpts shared by durable capture, cloud reporting and diagnostics. */
+	public static function fatal_event_evidence( $events ) {
+		$result = array();
+		foreach ( (array) $events as $event ) {
+			$context = (array) ( $event['context'] ?? array() );
+			$file = wp_normalize_path( (string) ( $context['file'] ?? '' ) );
+			$file = preg_match( '~(?:^|/)((?:wp-content|wp-includes|wp-admin)/[^\s]+)$~i', $file, $matches ) ? $matches[1] : basename( $file );
+			$message = preg_split( '/\s+Stack trace\s*:/i', (string) ( $event['message'] ?? '' ), 2 )[0];
+			$message = preg_replace( '/\b(?:password|passwd|token|client[_ -]?secret|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|cookie|nonce|authorization|signature)\s*[:=]\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)/i', '[redacted]', $message );
+			$message = preg_replace( '~\b(?:https?|ftp|mysql|postgres(?:ql)?|redis|mongodb(?:\+srv)?):\/\/[^\s<>"\']+~i', '[URL removed]', $message );
+			$message = preg_replace( '/\b(?:\d{1,3}\.){3}\d{1,3}\b/', '[address removed]', $message );
+			$message = preg_replace( '~(?<![\w/])(?:[A-Za-z]:[\\\\/]|/)[^\s<>"\'(),;]+~', '[path removed]', $message );
+			$result[] = array(
+				'id'          => absint( $event['id'] ?? 0 ),
+				'fingerprint' => $event['fingerprint'] ?? '',
+				'created_at'  => $event['created_at'] ?? '',
+				'occurred_at' => self::fatal_event_utc( $event['created_at'] ?? '' ),
+				'title'       => SiteAssure_Utils::sanitize_monitoring_diagnostic( $event['title'] ?? '' ),
+				'message'     => SiteAssure_Utils::sanitize_monitoring_diagnostic( $message ),
+				'context'     => array(
+					'file'            => preg_match( '~^[\w./-]{1,300}$~', $file ) ? $file : '',
+					'line'            => absint( $context['line'] ?? 0 ),
+					'update_group_id' => sanitize_key( $context['update_group_id'] ?? '' ),
+					'fatal_group_id' => sanitize_key( $context['fatal_group_id'] ?? '' ),
+					'occurrence_revision' => sanitize_key( $context['occurrence_revision'] ?? '' ),
+					'occurrence_count' => absint( $context['occurrence_count'] ?? 0 ),
+					'request_kind' => sanitize_key( $context['request_kind'] ?? 'unknown' ),
+					'request_method' => sanitize_key( $context['request_method'] ?? 'unknown' ),
+				),
+			);
+		}
+		return $result;
+	}
+
+	private static function fatal_event_utc( $value ) {
+		if ( ! is_string( $value ) || ! preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/D', $value ) ) { return null; }
+		$date = date_create_immutable_from_format( '!Y-m-d H:i:s', $value, wp_timezone() );
+		$errors = DateTimeImmutable::getLastErrors();
+		return $date && ( ! is_array( $errors ) || ( ! $errors['warning_count'] && ! $errors['error_count'] ) )
+			? $date->setTimezone( new DateTimeZone( 'UTC' ) )->format( 'Y-m-d\TH:i:s\Z' ) : null;
 	}
 
 	/** Redact diagnostic text before storing synthetic-check evidence. */

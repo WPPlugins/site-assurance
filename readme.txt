@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.22.10
+Stable tag: 0.22.12
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,16 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.22.12 =
+* Preserve a sanitized PHP fatal excerpt and source location alongside the occurrence record, including when the separate activity log cannot be written.
+* Associate PHP errors with recorded updates and installations, wait for post-update verification, and retain harmless one-off errors in history without alerting or reducing health scores.
+* Keep continuing errors actionable and confirm public-page failures independently. Pair with cloud 0.24.287 for group-only acknowledgement and matching notification handling.
+
+= 0.22.11 =
+* Match WPGlobus form references within each language and resolve the corresponding public URL explicitly, preventing language-dependent missing-form alerts after updates.
+* Discover all enabled WPGlobus language URLs, retain separate language placements on the same page, and refresh both languages after edits.
+* Prefer verified public form locations and preserve selected or previously verified language URLs. Revisit old WPGlobus discovery observations after upgrading while retaining known placements. Existing WPML URL handling is preserved.
 
 = 0.22.10 =
 * Fix checkout context reporting by reading the actual WooCommerce browser session and including its billing province/state. Preserve authenticated sessions during independent checkout tests.

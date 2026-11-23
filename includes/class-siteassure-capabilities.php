@@ -840,9 +840,9 @@ class SiteAssure_Capabilities {
 
 		$snapshot['operations'][] = $this->sanitize_upgrade_options( $extra );
 		$snapshot['completed_at'] = 0;
-		// Uploaded ZIP replacements use the installer action, even though they
-		// overwrite an existing plugin or theme. Ordinary installs stay excluded.
-		if ( 'update' === $action || ( 'install' === $action && ! empty( $options['clear_destination'] ) ) ) {
+		// Recorded installs and ZIP replacements can change runtime code too.
+		// Settling requires this actual operation, not a scan trigger or timing guess.
+		if ( in_array( $action, array( 'update', 'install' ), true ) ) {
 			$snapshot['fatal_update_confirmable'] = true;
 		}
 		if ( ! empty( $snapshot['fatal_update_confirmable'] ) && class_exists( 'SiteAssure_Fatal_Assurance' ) ) { $snapshot = SiteAssure_Fatal_Assurance::observe_update( $snapshot ); }
@@ -886,7 +886,7 @@ class SiteAssure_Capabilities {
 
 		$snapshot['completed_at'] = time();
 		$snapshot['operations'][] = $this->sanitize_upgrade_options( $options );
-		if ( 'update' === ( $options['action'] ?? '' ) ) { $snapshot['fatal_update_confirmable'] = true; }
+		if ( in_array( $options['action'] ?? '', array( 'update', 'install' ), true ) ) { $snapshot['fatal_update_confirmable'] = true; }
 		if ( ! empty( $snapshot['fatal_update_confirmable'] ) && class_exists( 'SiteAssure_Fatal_Assurance' ) ) { $snapshot = SiteAssure_Fatal_Assurance::observe_update( $snapshot ); }
 		update_option( 'siteassure_pending_update_snapshot', $snapshot, false );
 
