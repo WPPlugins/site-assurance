@@ -22,6 +22,10 @@ class SiteAssure_Activator {
 		self::seed_settings();
 		if ( class_exists( 'SiteAssure_Daily_Metrics' ) ) SiteAssure_Daily_Metrics::bootstrap();
 		self::schedule_scan();
+		if ( $previous_version && version_compare( $previous_version, '0.22.13', '<' ) && SiteAssure_Utils::is_onboarding_complete() ) {
+			update_option( 'siteassure_form_provider_inventory_retry', array( 'started_at' => time(), 'attempts' => 0 ), false );
+			if ( ! wp_next_scheduled( 'siteassure_form_provider_retry' ) ) { wp_schedule_single_event( time() + MINUTE_IN_SECONDS, 'siteassure_form_provider_retry' ); }
+		}
 		// Activation writes the current version before the normal upgrade hook.
 		// Also migrate cached URLs when an older installation is reactivated.
 		if ( $previous_version && version_compare( $previous_version, '0.21.67', '<' )
@@ -52,6 +56,7 @@ class SiteAssure_Activator {
 		if ( class_exists( 'SiteAssure_Daily_Metrics' ) ) SiteAssure_Daily_Metrics::deactivate();
 		wp_clear_scheduled_hook( 'siteassure_scheduled_scan' );
 		wp_clear_scheduled_hook( 'siteassure_mail_recovery_check' );
+		wp_clear_scheduled_hook( 'siteassure_form_provider_retry' );
 		wp_clear_scheduled_hook( 'siteassure_form_discovery_sweep' );
 		wp_clear_scheduled_hook( 'siteassure_form_discovery_baseline' );
 		wp_clear_scheduled_hook( 'siteassure_form_discovery_notify' );

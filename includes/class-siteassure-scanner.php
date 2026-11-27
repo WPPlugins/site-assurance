@@ -1723,6 +1723,12 @@ class SiteAssure_Scanner {
 			$details = SiteAssure_Mail_Assurance::evidence( $runtime );
 			$failure = $runtime['current_failure'] ?? null;
 			if ( $failure ) {
+				if ( 'content_rejected' === $failure['category'] ) {
+					$details['content_rejection_only'] = true;
+					$details['notification_suppressed'] = 'info' === $failure['severity'];
+					return $this->check( 'wordpress_mail_health', 'forms', $failure['severity'], __( 'Email content rejected', 'site-assurance' ),
+						__( 'The mail provider declined a form notification because of its content. This does not establish a general mail outage. Repeated rejections need review.', 'site-assurance' ), $details );
+				}
 				$config = 'recipient_configuration' === $failure['category'];
 				$message = $failure['error'];
 				$source = $failure['form_key'] ?? ( $failure['component'] ?? 'unknown' );
@@ -1758,6 +1764,17 @@ class SiteAssure_Scanner {
 		if ( $this->form_auditor->supports_any_form_provider() ) {
 			$this->form_auditor->run_local_assurance( $source, 'manual' === $source );
 		}
+		$provider_groups = $this->form_auditor->get_provider_groups();
+		$unavailable_providers = array();
+		$selected_keys = $this->form_auditor->get_selected_form_keys();
+		foreach ( $provider_groups as $group ) {
+			if ( ! empty( $group['available'] ) ) { continue; }
+			foreach ( $selected_keys as $key ) {
+				$parsed = $this->form_auditor->parse_form_key( $key );
+				if ( $parsed['provider'] === $group['id'] ) { $unavailable_providers[ $group['id'] ] = true; }
+			}
+		}
+		$this->schedule_form_provider_retry( array_keys( $unavailable_providers ), $source );
 
 		$systems = $this->detect_form_systems();
 		$checks  = array();
@@ -1914,7 +1931,7 @@ class SiteAssure_Scanner {
 
 		$all_forms     = array();
 		$tracked_forms = array();
-		foreach ( $this->form_auditor->get_provider_groups() as $group ) {
+		foreach ( $provider_groups as $group ) {
 			if ( empty( $group['available'] ) ) {
 				continue;
 			}
@@ -2061,6 +2078,12 @@ class SiteAssure_Scanner {
 				);
 			}
 
+			if ( ! $operational['recent_failures'] && ! empty( $operational['content_rejection_forms'] ) ) {
+				$checks[] = $this->check( 'form_recent_real_failures', 'forms', 'pass', __( 'Real form outcome classification', 'site-assurance' ),
+					__( 'The recorded notification refusal is a content rejection. No separate unclassified form-processing failure is currently reported.', 'site-assurance' ),
+					array( 'forms' => $operational['content_rejection_forms'], 'notification_suppressed' => true, 'suppression_reason' => 'mail_content_rejection' ) );
+			}
+
 			$inactive_forms = array();
 			foreach ( $tracked_forms as $tracked_form ) {
 				$inactivity = isset( $tracked_form['inactivity'] ) && is_array( $tracked_form['inactivity'] )
@@ -2103,7 +2126,12 @@ class SiteAssure_Scanner {
 			}
 			$current_keys  = array_values( array_filter( wp_list_pluck( $all_forms, 'key' ) ) );
 			$selected_keys = $this->form_auditor->get_selected_form_keys();
-			$missing_keys  = array_values( array_diff( $selected_keys, $current_keys ) );
+			// An unloaded provider is an incomplete observation, not evidence of deletion.
+			$observable_keys = array_values( array_filter( $selected_keys, function ( $key ) use ( $unavailable_providers ) {
+				$parsed = $this->form_auditor->parse_form_key( $key );
+				return ! isset( $unavailable_providers[ $parsed['provider'] ] );
+			} ) );
+			$missing_keys = array_values( array_diff( $observable_keys, $current_keys ) );
 			if ( $missing_keys ) {
 				$removed = array();
 				foreach ( $missing_keys as $missing_key ) {
@@ -2125,6 +2153,30 @@ class SiteAssure_Scanner {
 					sprintf( /* translators: %s: comma-separated form titles. */ __( 'These monitored forms are no longer present: %s', 'site-assurance' ), implode( ', ', array_map( 'sanitize_text_field', wp_list_pluck( $removed, 'title' ) ) ) ),
 					array( 'forms' => $removed )
 				);
+			}
+		}
+
+		if ( $unavailable_providers ) {
+			$checks[] = $this->check( 'form_provider_inventory_pending', 'forms', 'info', __( 'Confirming form inventory', 'site-assurance' ),
+				__( 'A monitored form provider was not loaded in this request. Its forms have not been classified as removed. A fresh request will retry the inventory.', 'site-assurance' ),
+				array( 'providers' => array_keys( $unavailable_providers ), 'notification_suppressed' => true ) );
+			$previous_scan = $this->logger->get_latest_scan();
+			foreach ( (array) ( $previous_scan['checks'] ?? array() ) as $prior ) {
+				if ( 'forms' !== ( $prior['category'] ?? '' ) || ! in_array( $prior['status'] ?? '', array( 'warning', 'critical' ), true )
+					|| in_array( $prior['id'], array( 'form_removed_forms', 'form_systems', 'form_systems_removed', 'wordpress_mail_health' ), true ) ) { continue; }
+				$references = (array) ( $prior['details']['forms'] ?? array() );
+				$references[] = array( 'key' => $prior['details']['form_key'] ?? '' );
+				$affected = false;
+				foreach ( $references as $reference ) {
+					$key = $reference['key'] ?? ( $reference['form_key'] ?? '' );
+					$parsed = $this->form_auditor->parse_form_key( $key );
+					if ( isset( $unavailable_providers[ $parsed['provider'] ] ) ) { $affected = true; }
+				}
+				if ( ! $affected ) { continue; }
+				$prior['details']['carried_forward'] = true;
+				$prior['details']['notification_suppressed'] = true;
+				$checks = array_values( array_filter( $checks, static function ( $check ) use ( $prior ) { return $check['id'] !== $prior['id']; } ) );
+				$checks[] = $prior;
 			}
 		}
 
@@ -2519,6 +2571,22 @@ class SiteAssure_Scanner {
 	 * @param array $current Current provider map.
 	 * @return array{confirmed:array,pending:array}
 	 */
+	/** Retry an incomplete provider inventory in a fresh, fully bootstrapped request. */
+	private function schedule_form_provider_retry( $providers, $source ) {
+		$key = 'siteassure_form_provider_inventory_retry';
+		if ( ! $providers ) { delete_option( $key ); return; }
+		$state = (array) get_option( $key, array() );
+		if ( empty( $state['started_at'] ) || time() - absint( $state['started_at'] ) > DAY_IN_SECONDS ) {
+			$state = array( 'started_at' => time(), 'attempts' => 0 );
+		}
+		if ( 'provider_inventory_retry' === $source ) { ++$state['attempts']; }
+		$state['providers'] = $providers;
+		update_option( $key, $state, false );
+		if ( $state['attempts'] < 3 && ! wp_next_scheduled( 'siteassure_form_provider_retry' ) ) {
+			wp_schedule_single_event( time() + 5 * MINUTE_IN_SECONDS, 'siteassure_form_provider_retry' );
+		}
+	}
+
 	private function confirm_form_system_absence( $previous, $current ) {
 		$stored    = get_option( 'siteassure_form_system_absence_confirmations', array() );
 		$stored    = is_array( $stored ) ? $stored : array();

@@ -122,6 +122,7 @@ class SiteAssure_Plugin {
 		add_action( 'siteassure_scheduled_scan', array( $this, 'scheduled_scan' ) );
 		add_action( 'siteassure_form_presence_updated', array( $this, 'form_presence_updated' ) );
 		add_action( 'siteassure_mail_recovery_check', array( $this, 'mail_recovery_check' ) );
+		add_action( 'siteassure_form_provider_retry', array( $this, 'form_provider_inventory_retry' ) );
 		add_action( 'siteassure_form_provider_policy_upgrade', array( $this, 'form_provider_policy_upgrade' ) );
 		add_action( 'siteassure_targeted_assurance', array( $this, 'targeted_assurance' ) );
 		add_action( 'siteassure_onboarding_initial_scan', array( $this, 'onboarding_initial_scan' ) );
@@ -197,6 +198,10 @@ class SiteAssure_Plugin {
 		SiteAssure_Activator::schedule_scan();
 		$this->capabilities->maybe_seed_defaults();
 		$this->fatal_assurance->reconcile_upgrade( $installed );
+		if ( version_compare( $installed, '0.22.13', '<' ) && SiteAssure_Utils::is_onboarding_complete() ) {
+			update_option( 'siteassure_form_provider_inventory_retry', array( 'started_at' => time(), 'attempts' => 0 ), false );
+			if ( ! wp_next_scheduled( 'siteassure_form_provider_retry' ) ) { wp_schedule_single_event( time() + MINUTE_IN_SECONDS, 'siteassure_form_provider_retry' ); }
+		}
 		if ( version_compare( $installed, '0.22.11', '<' ) ) {
 			$this->form_auditor->upgrade_multilingual_form_discovery();
 		}
@@ -483,6 +488,14 @@ class SiteAssure_Plugin {
 		if ( ! empty( $scan['changes']['resolved'] ) ) {
 			$this->notifier->send_recovery_alert( $scan['changes']['resolved'], 'form_presence_retry' );
 		}
+	}
+
+	/** A provider unavailable during an update is checked from a separate request. */
+	public function form_provider_inventory_retry() {
+		if ( ! SiteAssure_Utils::is_onboarding_complete() || ! get_option( 'siteassure_form_provider_inventory_retry' ) ) { return; }
+		$scan = $this->scanner->run( 'provider_inventory_retry' );
+		$this->notifier->maybe_send_scan_alert( $scan );
+		if ( ! empty( $scan['changes']['resolved'] ) ) { $this->notifier->send_recovery_alert( $scan['changes']['resolved'], 'provider_inventory_retry' ); }
 	}
 
 	/** Publish the current mail health through the normal scan and incident flow. */

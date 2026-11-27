@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.22.12
+Stable tag: 0.22.13
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,11 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.22.13 =
+* Retry form inventories in a fresh request when a monitored provider is temporarily unavailable during an update.
+* Distinguish explicit form-email content rejections from general mail failures, retaining history and warning on repeated rejections.
+* Correlate mail refusals with real form outcomes to prevent duplicate critical alerts for the same rejected message.
 
 = 0.22.12 =
 * Preserve a sanitized PHP fatal excerpt and source location alongside the occurrence record, including when the separate activity log cannot be written.

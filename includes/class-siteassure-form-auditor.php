@@ -3688,7 +3688,8 @@ class SiteAssure_Form_Auditor {
 						$operational_health = 'warning';
 					}
 				}
-				if ( in_array( $runtime['last_status'], array( 'mail_failed', 'aborted' ), true ) ) {
+				if ( in_array( $runtime['last_status'], array( 'mail_failed', 'aborted' ), true )
+					&& ! ( class_exists( 'SiteAssure_Mail_Assurance' ) && SiteAssure_Mail_Assurance::form_content_rejection( $this->form_key( 'cf7', $form_id ), $runtime ) ) ) {
 					$operational_health = 'mail_failed' === $runtime['last_status'] ? 'critical' : 'warning';
 				}
 				if ( 'warning' === $inactivity['status'] && 'critical' !== $operational_health ) {
@@ -4014,6 +4015,7 @@ class SiteAssure_Form_Auditor {
 			'presence_connectivity_warning' => 0,
 			'recent_failures'         => 0,
 			'recent_failure_forms'    => array(),
+			'content_rejection_forms' => array(),
 			'inactivity_warnings'     => 0,
 		);
 
@@ -4099,7 +4101,9 @@ class SiteAssure_Form_Auditor {
 				}
 			}
 
-			if ( in_array( $runtime['last_status'], array( 'mail_failed', 'aborted', 'failed' ), true ) || 'critical' === $runtime['last_real_mail_status'] ) {
+			$content_rejection = class_exists( 'SiteAssure_Mail_Assurance' ) && SiteAssure_Mail_Assurance::form_content_rejection( $form_key, $runtime );
+			if ( $content_rejection ) { $summary['content_rejection_forms'][] = $form_reference; }
+			if ( ( in_array( $runtime['last_status'], array( 'mail_failed', 'aborted', 'failed' ), true ) || 'critical' === $runtime['last_real_mail_status'] ) && ! $content_rejection ) {
 				++$summary['recent_failures'];
 				$summary['recent_failure_forms'][] = $form_reference;
 			}
@@ -4345,7 +4349,7 @@ class SiteAssure_Form_Auditor {
 
 		$provider_failed = in_array( $status, array( 'mail_failed', 'failed', 'aborted' ), true );
 		if ( $matches && ! empty( $context['mail_failures'] ) ) {
-			$status  = 'mail_failed';
+			$status = absint( $context['content_rejections'] ?? 0 ) === absint( $context['mail_failures'] ) ? 'content_rejected' : 'mail_failed';
 			$message = ! empty( $context['last_error'] )
 				? sprintf( /* translators: %s: error message. */ __( 'The form completed, but WordPress reported a notification processing error: %s', 'site-assurance' ), $context['last_error'] )
 				: __( 'The form completed, but WordPress reported a notification processing error.', 'site-assurance' );
@@ -4358,6 +4362,7 @@ class SiteAssure_Form_Auditor {
 			);
 		}
 
+		if ( 'content_rejected' === $status ) { $message = __( 'The mail provider declined a notification because of its content. This does not establish a general form or mail outage.', 'site-assurance' ); }
 		$this->real_form_context = array();
 		$this->record_form_outcome( $provider, $form_id, $title, $status, $message );
 	}
@@ -5131,25 +5136,30 @@ class SiteAssure_Form_Auditor {
 		$message = is_wp_error( $error ) ? $error->get_error_message() : __( 'WordPress reported an unknown mail-processing error.', 'site-assurance' );
 		$message = SiteAssure_Utils::sanitize_mail_error( $message );
 		$mail_context = $this->observed_mail_context();
+		$failure = class_exists( 'SiteAssure_Mail_Assurance' ) ? SiteAssure_Mail_Assurance::failure( $message, $mail_context ) : null;
+		$content_rejected = $failure && 'content_rejected' === $failure['category'];
 		if ( ! empty( $this->real_form_context ) ) {
 			++$this->real_form_context['mail_failures'];
 			$this->real_form_context['last_error'] = $message;
+			if ( $content_rejected ) { $this->real_form_context['content_rejections'] = absint( $this->real_form_context['content_rejections'] ?? 0 ) + 1; }
 			$form_runtime = $this->get_form_runtime( $this->real_form_context['form_key'] );
-			$form_runtime['last_real_mail_status']  = 'critical';
+			$form_runtime['last_real_mail_status']  = $content_rejected ? $failure['severity'] : 'critical';
+			$form_runtime['last_real_mail_failure_revision'] = $failure['revision'] ?? '';
 			$form_runtime['last_real_mail_message'] = $message;
 			$this->save_form_runtime( $this->real_form_context['form_key'], $form_runtime );
 		}
 		if ( ! empty( $this->provider_mail_context['form_key'] ) ) {
 			$provider_runtime = $this->get_form_runtime( $this->provider_mail_context['form_key'] );
-			$provider_runtime['last_real_mail_status']  = 'critical';
+			$provider_runtime['last_real_mail_status']  = $content_rejected ? $failure['severity'] : 'critical';
+			$provider_runtime['last_real_mail_failure_revision'] = $failure['revision'] ?? '';
+			if ( $content_rejected ) { $provider_runtime['last_status'] = 'content_rejected'; }
 			$provider_runtime['last_real_mail_message'] = $message;
 			$provider_runtime['last_failure_at']        = SiteAssure_Utils::now_mysql();
 			$this->save_form_runtime( $this->provider_mail_context['form_key'], $provider_runtime );
 			$this->provider_mail_context = array();
 		}
 		if ( class_exists( 'SiteAssure_Mail_Assurance' ) ) {
-			$failure = SiteAssure_Mail_Assurance::failure( $message, $mail_context );
-			$this->increment_daily_metric( 'siteassure_mail_daily_counts', 'failure' );
+			$this->increment_daily_metric( 'siteassure_mail_daily_counts', $content_rejected ? 'content_rejected' : 'failure' );
 			$this->logger->log_event( 'wordpress_mail_failed', $failure['severity'], __( 'WordPress email attempt failed', 'site-assurance' ), $failure['error'],
 				array( 'area' => 'forms', 'mail_failure' => SiteAssure_Mail_Assurance::safe_failure( $failure ) ), SiteAssure_Utils::fingerprint( array( 'wp-mail-failed', $failure['id'], gmdate( 'Y-m-d-H' ) ) ) );
 			return;

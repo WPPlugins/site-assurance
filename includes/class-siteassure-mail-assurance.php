@@ -25,9 +25,15 @@ class SiteAssure_Mail_Assurance {
 		return $result;
 	}
 
-	public static function classify( $message ) {
+	public static function classify( $message, $context = array() ) {
 		if ( preg_match( '/at least one recipient|no recipients? (?:provided|specified)|recipient.*(?:missing|empty)|invalid (?:address|recipient|sender)|(?:recipient|sender) address.*invalid/i', $message ) ) {
 			return array( 'category' => 'recipient_configuration', 'severity' => 'warning' );
+		}
+		// Match explicit content rejection text, never the generic 5.7.1 code.
+		if ( ! preg_match( '/authentication|credentials|password|\b(?:SPF|DKIM|DMARC)\b|relay|blacklist|blocklist|reputation/i', $message )
+			&& preg_match( '/spam content|(?:message|mail|email).{0,60}(?:rejected|blocked).{0,30}(?:as spam|for spam|due to spam)/i', $message ) ) {
+			$public_form = 'website' === ( $context['source'] ?? '' ) && preg_match( '/^[a-z][a-z0-9_]*:[a-zA-Z0-9_.-]+$/D', (string) ( $context['form_key'] ?? '' ) );
+			return array( 'category' => 'content_rejected', 'severity' => $public_form ? 'info' : 'warning' );
 		}
 		return array( 'category' => 'mail_transport', 'severity' => 'critical' );
 	}
@@ -39,7 +45,7 @@ class SiteAssure_Mail_Assurance {
 
 	/** One call per actual failure; scans only read the resulting counters. */
 	public static function failure( $message, $context, $website = true ) {
-		$message = self::error_message( $message ); $classification = self::classify( $message );
+		$message = self::error_message( $message ); $classification = self::classify( $message, $context );
 		$at = time(); $id = sha1( self::scope( $context ) . '|' . $classification['category'] );
 		$revision = sha1( wp_generate_uuid4() );
 		for ( $retry = 0; $retry < 3; ++$retry ) {
@@ -50,9 +56,11 @@ class SiteAssure_Mail_Assurance {
 			$times[] = $at;
 			$failure = array_merge( $context, $classification, array( 'id' => $id, 'revision' => $revision, 'error' => $message,
 				'first_failed_at' => $previous['first_failed_at'] ?? $at, 'failed_at' => $at,
+				'episode_started_at' => $active[ $id ]['episode_started_at'] ?? ( $active[ $id ]['first_failed_at'] ?? $at ),
 				'count' => absint( $previous['count'] ?? 0 ) + 1, 'occurrences' => array_slice( $times, -100 ),
 				'count_24h' => count( $times ), 'count_1h' => count( array_filter( $times, static function( $t ) use ( $at ) { return $t >= $at - HOUR_IN_SECONDS; } ) ),
 				'counts_capped' => count( $times ) >= 100 ) );
+			if ( 'content_rejected' === $failure['category'] && $failure['count_1h'] >= 3 ) { $failure['severity'] = 'warning'; }
 			$active[ $id ] = $failure;
 			$history[ $id ] = $failure;
 			uasort( $history, static function( $a, $b ) { return $b['failed_at'] <=> $a['failed_at']; } );
@@ -74,7 +82,7 @@ class SiteAssure_Mail_Assurance {
 	}
 
 	private static function bounded( $active ) {
-		uasort( $active, static function( $a, $b ) { return ( ( 'critical' === $b['severity'] ) <=> ( 'critical' === $a['severity'] ) ) ?: ( $b['failed_at'] <=> $a['failed_at'] ); } );
+		uasort( $active, static function( $a, $b ) { $rank = array( 'info' => 0, 'warning' => 1, 'critical' => 2 ); return ( ( $rank[ $b['severity'] ] ?? 0 ) <=> ( $rank[ $a['severity'] ] ?? 0 ) ) ?: ( $b['failed_at'] <=> $a['failed_at'] ); } );
 		return array_slice( $active, 0, 20, true );
 	}
 
@@ -98,8 +106,8 @@ class SiteAssure_Mail_Assurance {
 			foreach ( (array) ( $runtime['active_failures'] ?? array() ) as $id => $failure ) {
 				$covered = isset( $eligible[ $id ] ) && $eligible[ $id ] === ( $failure['revision'] ?? ( $failure['count'] ?? 'legacy' ) )
 					&& ( ! $cloud_after || $failure['failed_at'] < $cloud_after );
-				$same = 'unknown' !== ( $failure['component'] ?? 'unknown' ) && self::scope( $failure ) === self::scope( $context );
-				if ( $covered && ( 'mail_transport' === $failure['category'] || ( ! $cloud_after && $same ) ) ) {
+				$same = ( 'unknown' !== ( $failure['component'] ?? 'unknown' ) || ! empty( $failure['form_key'] ) ) && self::scope( $failure ) === self::scope( $context );
+				if ( $covered && ( 'mail_transport' === $failure['category'] || ( 'content_rejected' === $failure['category'] && ( $same || $cloud_after && ( $context['form_key'] ?? '' ) === ( $failure['form_key'] ?? '' ) ) ) || ( ! $cloud_after && $same ) ) ) {
 					unset( $runtime['active_failures'][ $id ] );
 					if ( isset( $runtime['failure_history'][ $id ] ) ) { $runtime['failure_history'][ $id ]['recovered_at'] = time(); }
 				}
@@ -133,9 +141,27 @@ class SiteAssure_Mail_Assurance {
 		}
 		$before = $runtime;
 		foreach ( (array) ( $runtime['active_failures'] ?? array() ) as $id => $failure ) {
+			$classification = self::classify( $failure['error'] ?? '', $failure );
+			if ( 'content_rejected' === $classification['category'] ) {
+				$times = array_filter( (array) ( $failure['occurrences'] ?? array() ), static function ( $at ) { return $at >= time() - HOUR_IN_SECONDS; } );
+				if ( count( $times ) >= 3 ) { $classification['severity'] = 'warning'; }
+				if ( ( $failure['category'] ?? '' ) === $classification['category'] && ( $failure['severity'] ?? '' ) === $classification['severity'] ) { continue; }
+				$failure = array_merge( $failure, $classification );
+				if ( count( $times ) >= 3 ) { $failure['severity'] = 'warning'; }
+				$new_id = sha1( self::scope( $failure ) . '|content_rejected' );
+				$failure['id'] = $new_id;
+				unset( $runtime['active_failures'][ $id ], $runtime['failure_history'][ $id ] );
+				// Prefer a newer concurrent/native content record if one already exists.
+				$existing = $runtime['active_failures'][ $new_id ] ?? null;
+				if ( ! $existing || ( $existing['failed_at'] ?? 0 ) < ( $failure['failed_at'] ?? 0 ) ) {
+					$runtime['active_failures'][ $new_id ] = $failure; $runtime['failure_history'][ $new_id ] = $failure;
+				}
+				if ( ( $runtime['last_failure']['revision'] ?? null ) === ( $failure['revision'] ?? null ) ) { $runtime['last_failure'] = $failure; }
+			}
+
 			if ( ! empty( $failure['legacy'] ) && 'recipient_configuration' === $failure['category'] && ( $failure['failed_at'] ?: ( $failure['imported_at'] ?? time() ) ) < time() - DAY_IN_SECONDS ) { unset( $runtime['active_failures'][ $id ] ); }
 		}
-		if ( $before !== $runtime ) { self::current( $runtime ); SiteAssure_Fatal_Assurance::save_option( 'siteassure_mail_runtime', $before, $runtime ); }
+		if ( $before !== $runtime ) { self::current( $runtime ); if ( ! SiteAssure_Fatal_Assurance::save_option( 'siteassure_mail_runtime', $before, $runtime ) ) { return $attempt < 2 ? self::runtime( $attempt + 1 ) : (array) get_option( 'siteassure_mail_runtime', array() ); } }
 		return $runtime;
 	}
 
@@ -149,6 +175,21 @@ class SiteAssure_Mail_Assurance {
 		$result['active_failures'] = array_map( array( __CLASS__, 'safe_failure' ), array_values( (array) ( $runtime['active_failures'] ?? array() ) ) );
 		$result['failure_history'] = array_map( array( __CLASS__, 'safe_failure' ), array_values( (array) ( $runtime['failure_history'] ?? array() ) ) );
 		return $result;
+	}
+
+	/** Suppress the duplicate form failure only when it matches the exact mail refusal. */
+	public static function form_content_rejection( $form_key, $form_runtime ) {
+		foreach ( (array) ( self::runtime()['active_failures'] ?? array() ) as $failure ) {
+			if ( 'content_rejected' !== ( $failure['category'] ?? '' ) || $form_key !== ( $failure['form_key'] ?? '' ) ) { continue; }
+			if ( ! empty( $form_runtime['last_real_mail_failure_revision'] ) ) {
+				if ( $form_runtime['last_real_mail_failure_revision'] === ( $failure['revision'] ?? '' ) && 'content_rejected' === ( $form_runtime['last_status'] ?? '' ) ) { return true; }
+				continue;
+			}
+			$at = function_exists( 'wp_date' ) ? wp_date( 'Y-m-d H:i:s', $failure['failed_at'] ) : gmdate( 'Y-m-d H:i:s', $failure['failed_at'] );
+			if ( 'mail_failed' === ( $form_runtime['last_status'] ?? '' ) && $at === ( $form_runtime['last_failure_at'] ?? '' )
+				&& self::error_message( $form_runtime['last_real_mail_message'] ?? '' ) === $failure['error'] ) { return true; }
+		}
+		return false;
 	}
 
 	public static function safe_failure( $failure ) { unset( $failure['occurrences'] ); return $failure; }

@@ -32,6 +32,7 @@ delete_option( 'siteassure_form_discovery_alert_state_v1' );
 delete_option( 'siteassure_form_discovery_alert_lock' );
 delete_metadata( 'user', 0, 'siteassure_form_discovery_seen_v1', '', true );
 delete_option( 'siteassure_form_system_baseline' );
+delete_option( 'siteassure_form_provider_inventory_retry' );
 delete_option( 'siteassure_form_monitor_locations' );
 delete_option( 'siteassure_last_alert_fingerprint' );
 delete_option( 'siteassure_form_runtime' );
@@ -108,6 +109,7 @@ delete_transient( 'siteassure_form_frontend_discovery_lock_v5' );
 
 wp_clear_scheduled_hook( 'siteassure_scheduled_scan' );
 wp_clear_scheduled_hook( 'siteassure_mail_recovery_check' );
+wp_clear_scheduled_hook( 'siteassure_form_provider_retry' );
 wp_clear_scheduled_hook( 'siteassure_cron_heartbeat' );
 wp_clear_scheduled_hook( 'siteassure_run_form_assurance' );
 wp_unschedule_hook( 'siteassure_retry_form_presence' );
