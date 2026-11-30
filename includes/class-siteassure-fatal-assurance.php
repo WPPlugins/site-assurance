@@ -209,8 +209,61 @@ class SiteAssure_Fatal_Assurance {
 		$url = SiteAssure_Utils::sanitize_form_monitor_url( $url );
 		$parts = $url ? wp_parse_url( $url ) : array();
 		$path = isset( $parts['path'] ) ? $parts['path'] : '/';
-		if ( ! $url || ! empty( $parts['query'] ) || preg_match( '~/(?:wp-admin|wp-json)(?:/|$)|/(?:wp-login|wp-cron|xmlrpc)\.php|\.php(?:/|$)~i', rawurldecode( $path ) ) ) { return ''; }
+		$path = strtolower( rawurldecode( rawurldecode( $path ) ) );
+		if ( ! $url || ! empty( $parts['query'] ) || preg_match( '~/(?:wp-admin|wp-json)(?:/|$)|/(?:wp-login|wp-cron|xmlrpc)\.php|\.php(?:/|$)|\\\\~i', $path ) ) { return ''; }
+		$policy = self::public_probe_policy();
+		$framed = '/' . trim( $path, '/' ) . '/';
+		foreach ( array_merge( $policy['private_endpoints'], $policy['private_page_paths'] ) as $private ) {
+			if ( false !== strpos( $framed, '/' . strtolower( trim( rawurldecode( $private ), '/' ) ) . '/' ) ) { return ''; }
+		}
 		return preg_replace( '/#.*$/', '', $url );
+	}
+
+	/** Carry native WooCommerce settings to the cloud, including custom endpoints. */
+	public static function public_probe_policy() {
+		$keys = array( 'order-received', 'order-pay', 'view-order', 'edit-account', 'edit-address', 'payment-methods', 'add-payment-method', 'delete-payment-method', 'set-default-payment-method', 'customer-logout', 'lost-password' );
+		$endpoints = array_merge( $keys, array( 'pay-for-order', 'my-account', 'myaccount', 'reset-password' ) );
+		$options = array( 'woocommerce_checkout_pay_endpoint', 'woocommerce_checkout_order_received_endpoint', 'woocommerce_logout_endpoint' );
+		foreach ( $keys as $key ) { $options[] = 'woocommerce_myaccount_' . str_replace( '-', '_', $key ) . '_endpoint'; }
+		foreach ( $options as $option ) {
+			$value = get_option( $option, '' );
+			if ( is_string( $value ) && $value ) { $endpoints[] = $value; }
+		}
+		try { if ( function_exists( 'WC' ) ) {
+			$wc = WC();
+			if ( is_object( $wc ) && isset( $wc->query ) && is_callable( array( $wc->query, 'get_query_vars' ) ) ) {
+				foreach ( (array) $wc->query->get_query_vars() as $key => $value ) { if ( in_array( $key, $keys, true ) && is_string( $value ) && $value ) { $endpoints[] = $value; } }
+			}
+		} } catch ( Throwable $error ) { /* WooCommerce may be partially loaded during an update fatal. */ }
+		$paths = array();
+		try { if ( function_exists( 'wc_get_page_permalink' ) ) {
+			$account = wc_get_page_permalink( 'myaccount' );
+			$path = is_string( $account ) ? wp_parse_url( $account, PHP_URL_PATH ) : '';
+			if ( is_string( $path ) && trim( $path, '/' ) ) { $paths[] = trim( $path, '/' ); }
+		} } catch ( Throwable $error ) { /* Retain default and option-based endpoint guards. */ }
+		$clean = static function( $values ) {
+			return array_slice( array_values( array_unique( array_filter( $values, static function( $v ) { return is_string( $v ) && strlen( $v ) <= 200 && ! preg_match( '/[?#\\\\\x00-\x20]/', $v ); } ) ) ), 0, 40 );
+		};
+		return array( 'private_endpoints' => $clean( $endpoints ), 'private_page_paths' => $clean( $paths ) );
+	}
+
+	/** Verify a short-lived probe signature; public query markers alone grant no exemption. */
+	public static function is_verification_request( $cloud = null ) {
+		$nonce = $_GET['_siteassure_fatal'] ?? null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- HMAC verified below.
+		$site = $_SERVER['HTTP_X_SITEASSURE_FATAL_SITE'] ?? '';
+		$stamp = $_SERVER['HTTP_X_SITEASSURE_FATAL_TIME'] ?? '';
+		$signature = $_SERVER['HTTP_X_SITEASSURE_FATAL_SIGNATURE'] ?? '';
+		$uri = $_SERVER['REQUEST_URI'] ?? '';
+		if ( 'GET' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) || ! is_string( $nonce ) || ! preg_match( '/^[a-zA-Z0-9-]{12,64}$/D', $nonce )
+			|| ! is_string( $site ) || ! is_string( $stamp ) || ! preg_match( '/^[0-9]{1,12}$/D', $stamp ) || abs( time() - (int) $stamp ) > 300
+			|| ! is_string( $signature ) || ! preg_match( '/^[a-f0-9]{64}$/D', $signature ) || ! is_string( $uri ) ) { return false; }
+		if ( 'local' === $site && function_exists( 'wp_salt' ) ) { $secret = wp_salt( 'auth' ); }
+		else {
+			$connection = $cloud && is_callable( array( $cloud, 'get_connection' ) ) ? $cloud->get_connection() : array();
+			if ( empty( $connection['site_id'] ) || $site !== $connection['site_id'] || empty( $connection['site_secret'] ) ) { return false; }
+			$secret = $connection['site_secret'];
+		}
+		return hash_equals( hash_hmac( 'sha256', implode( "\n", array( 'fatal-probe-v1', $site, $stamp, $nonce, $uri ) ), $secret ), $signature );
 	}
 
 	private static function targets( $affected ) {
@@ -327,12 +380,21 @@ class SiteAssure_Fatal_Assurance {
 	/** Follow only public same-site redirects, with a fresh cache bypass each time. */
 	public static function public_response( $url, $deadline ) {
 		for ( $redirect = 0; $redirect <= 5; ++$redirect ) {
+			$url = self::public_url( $url );
+			if ( ! $url ) { return new WP_Error( 'fatal_target_private', 'This request cannot be verified anonymously.' ); }
 			$remaining = $deadline - microtime( true );
 			if ( $remaining < 1 ) { return new WP_Error( 'fatal_verification_timeout', 'The public verification time budget was exhausted.' ); }
-			$response = wp_safe_remote_get( add_query_arg( '_siteassure_fatal', wp_generate_password( 12, false, false ), $url ), array(
+			$nonce = wp_generate_password( 24, false, false ); $stamp = (string) time();
+			$target = add_query_arg( '_siteassure_fatal', $nonce, $url ); $parts = wp_parse_url( $target );
+			$headers = array( 'Cache-Control' => 'no-cache, no-store, max-age=0', 'Pragma' => 'no-cache' );
+			if ( function_exists( 'wp_salt' ) ) {
+				$headers['X-SiteAssure-Fatal-Site'] = 'local'; $headers['X-SiteAssure-Fatal-Time'] = $stamp;
+				$headers['X-SiteAssure-Fatal-Signature'] = hash_hmac( 'sha256', implode( "\n", array( 'fatal-probe-v1', 'local', $stamp, $nonce, ( $parts['path'] ?? '/' ) . '?' . $parts['query'] ) ), wp_salt( 'auth' ) );
+			}
+			$response = wp_safe_remote_get( $target, array(
 				'timeout' => min( 8, $remaining ), 'redirection' => 0, 'limit_response_size' => 200000,
 				'user-agent' => SiteAssure_Utils::monitoring_user_agent(),
-				'headers' => array( 'Cache-Control' => 'no-cache, no-store, max-age=0', 'Pragma' => 'no-cache' ),
+				'headers' => $headers,
 			) );
 			if ( is_wp_error( $response ) || ! in_array( (int) wp_remote_retrieve_response_code( $response ), array( 301, 302, 303, 307, 308 ), true ) ) { return $response; }
 			$location = wp_remote_retrieve_header( $response, 'location' );

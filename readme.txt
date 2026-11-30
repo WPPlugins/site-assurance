@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.22.13
+Stable tag: 0.22.14
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,11 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.22.14 =
+* Avoid replaying private WooCommerce order, payment and account requests during PHP error verification, including custom endpoints.
+* Preserve the original error for review when anonymous checks cannot verify its request context.
+* Keep authenticated assurance probes separate from original PHP error occurrence counts.
 
 = 0.22.13 =
 * Retry form inventories in a fresh request when a monitored provider is temporarily unavailable during an update.
