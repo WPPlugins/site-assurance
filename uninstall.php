@@ -35,6 +35,7 @@ delete_option( 'siteassure_form_system_baseline' );
 delete_option( 'siteassure_form_provider_inventory_retry' );
 delete_option( 'siteassure_form_monitor_locations' );
 delete_option( 'siteassure_last_alert_fingerprint' );
+delete_option( 'siteassure_local_fatal_recipient' );
 delete_option( 'siteassure_form_runtime' );
 delete_option( 'siteassure_mail_runtime' );
 delete_option( 'siteassure_last_mail_heartbeat' );

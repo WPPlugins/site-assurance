@@ -2,9 +2,9 @@
 Contributors: wpassist
 Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.22.14
+Stable tag: 0.22.15
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,10 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.22.15 =
+* Send PHP error alerts only when a public page failure is confirmed. Other PHP errors remain available for review.
+* Limit local PHP recovery emails to the recipient of the original confirmed alert.
 
 = 0.22.14 =
 * Avoid replaying private WooCommerce order, payment and account requests during PHP error verification, including custom endpoints.

@@ -3297,7 +3297,18 @@ class SiteAssure_Scanner {
 			);
 		}
 		$old_details = isset( $old_check['details'] ) && is_array( $old_check['details'] ) ? $old_check['details'] : array();
-		if ( ! empty( $old_details['notification_suppressed'] ) ) {
+		if ( 'recent_fatal_errors' === ( $old_check['id'] ?? '' ) ) {
+			// The final day of a real incident can be a quiet history warning.
+			// Only the local recipient previously alerted should get its recovery.
+			$receipt = get_option( 'siteassure_local_fatal_recipient', '' );
+			$sent = $receipt && 'pass' === ( $resolved_check['status'] ?? '' )
+				&& hash_equals( (string) $receipt, wp_hash( strtolower( (string) SiteAssure_Utils::get_notification_email() ) ) );
+			if ( $receipt ) {
+				delete_option( 'siteassure_local_fatal_recipient' );
+			}
+			$resolved_check['details']['public_failure_alert_sent'] = $sent;
+			$resolved_check['details']['notification_suppressed'] = ! $sent;
+		} elseif ( ! empty( $old_details['notification_suppressed'] ) ) {
 			$resolved_check['details'] = isset( $resolved_check['details'] ) && is_array( $resolved_check['details'] ) ? $resolved_check['details'] : array();
 			$resolved_check['details']['notification_suppressed'] = true;
 			$resolved_check['details']['suppression_reason'] = isset( $old_details['suppression_reason'] ) ? sanitize_key( $old_details['suppression_reason'] ) : 'intentional_admin_change';

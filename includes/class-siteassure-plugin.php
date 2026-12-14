@@ -595,6 +595,11 @@ class SiteAssure_Plugin {
 			if ( $cats && ! in_array( isset( $check['category'] ) ? $check['category'] : '', $cats, true ) ) {
 				continue;
 			}
+			// Keep the verification evidence until the local notifier filters PHP alerts.
+			if ( 'recent_fatal_errors' === ( $check['id'] ?? '' ) ) {
+				$issues[] = $check;
+				continue;
+			}
 			$issues[] = array(
 				'status'  => $check['status'],
 				'title'   => $check['title'],

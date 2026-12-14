@@ -216,8 +216,37 @@ class SiteAssure_Fatal_Impact {
 				: ( $pending ? __( 'An update-related PHP error is awaiting fresh post-update checks. Notifications are held during confirmation.', 'site-assurance' )
 					: ( $groups ? __( 'The update-related PHP error did not recur after settling, and fresh public checks passed. The event remains in history.', 'site-assurance' ) : __( 'No recent PHP fatal error or unresolved public impact remains.', 'site-assurance' ) ) ) );
 		return array( 'status' => $status, 'title' => $title, 'message' => $message, 'details' => array( 'fatal_policy' => 'impact-v2', 'fatal_groups' => $groups, 'events' => $events,
-			'notification_suppressed' => ! $critical && ! $actionable && (bool) $groups, 'update_fatal_deferred' => ! $critical && ! $actionable && (bool) $groups,
+			'notification_suppressed' => ! $critical && ( $actionable || (bool) $groups ),
+			'update_fatal_deferred' => ! $critical && ! $actionable && (bool) $groups,
 			'recurrence_threshold' => 3, 'recurrence_window_seconds' => HOUR_IN_SECONDS ) );
+	}
+
+	/** A retained critical state during a blocked recheck cannot start a new email. */
+	public static function has_public_failure( $details ) {
+		if ( 'impact-v2' !== ( $details['fatal_policy'] ?? '' ) || ! empty( $details['notification_suppressed'] ) || ! empty( $details['carried_forward'] ) ) {
+			return false;
+		}
+		foreach ( (array) ( $details['fatal_groups'] ?? array() ) as $group ) {
+			if ( 'confirmed' !== ( $group['state'] ?? '' ) || empty( $group['last_at'] ) ) {
+				continue;
+			}
+			foreach ( (array) ( $group['verification'] ?? array() ) as $probe ) {
+				$outcome = $probe['outcome'] ?? '';
+				$checked = $probe['checked_at'] ?? 0;
+				if ( 'fatal' !== $outcome && ! ( 'failed' === $outcome && 'public_failure_confirmed' === ( $group['reason'] ?? '' ) ) ) {
+					continue;
+				}
+				if ( ! is_int( $checked ) || $checked < $group['last_at'] || $checked > time() + 300 || ! is_string( $probe['url'] ?? null ) ) {
+					continue;
+				}
+				$url = SiteAssure_Fatal_Assurance::public_url( $probe['url'] );
+				if ( $url && in_array( $url, (array) ( $group['public_urls'] ?? array() ), true )
+					&& ( empty( $group['request_context']['requires_request_context'] ) || $url !== ( $group['request_context']['affected_url'] ?? '' ) ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	public function confirm( $id ) {

@@ -123,6 +123,28 @@ class SiteAssure_Notifier {
 		return true;
 	}
 
+	/** One rule for scheduled, forced, post-update and queued local messages. */
+	private static function allows_fatal_notice( $check ) {
+		if ( 'recent_fatal_errors' !== ( $check['id'] ?? '' ) ) {
+			return true;
+		}
+		if ( 'pass' === ( $check['status'] ?? '' ) ) {
+			return ! empty( $check['details']['public_failure_alert_sent'] );
+		}
+		return 'critical' === ( $check['status'] ?? '' ) && class_exists( 'SiteAssure_Fatal_Impact' )
+			&& SiteAssure_Fatal_Impact::has_public_failure( $check['details'] ?? array() );
+	}
+
+	/** Remember a successful local handoff without storing another email address. */
+	private static function remember_fatal_recipient( $issues, $recipient ) {
+		foreach ( $issues as $issue ) {
+			if ( 'recent_fatal_errors' === ( $issue['id'] ?? '' ) && 'critical' === ( $issue['status'] ?? '' ) ) {
+				update_option( 'siteassure_local_fatal_recipient', wp_hash( strtolower( $recipient ) ), false );
+				return;
+			}
+		}
+	}
+
 	/**
 	 * Send an email when a scan detects issues.
 	 *
@@ -150,7 +172,7 @@ class SiteAssure_Notifier {
 				isset( $scan['checks'] ) ? (array) $scan['checks'] : array(),
 				static function( $check ) {
 					$details = isset( $check['details'] ) && is_array( $check['details'] ) ? $check['details'] : array();
-					return empty( $details['notification_suppressed'] )
+					return empty( $details['notification_suppressed'] ) && self::allows_fatal_notice( $check )
 						&& isset( $check['status'] )
 						&& in_array( $check['status'], array( 'critical', 'warning' ), true );
 				}
@@ -215,6 +237,7 @@ class SiteAssure_Notifier {
 		$sent = SiteAssure_Utils::send_internal_mail( $recipient, $subject, implode( "\n", $lines ), '', array(), 'scan_alert' );
 
 		if ( $sent ) {
+			self::remember_fatal_recipient( $issues, $recipient );
 			update_option( 'siteassure_last_alert_fingerprint', $fingerprint, false );
 		}
 
@@ -240,7 +263,9 @@ class SiteAssure_Notifier {
 
 		$settings  = SiteAssure_Utils::get_settings();
 		$recipient = SiteAssure_Utils::get_notification_email( $settings );
-		$issues    = array_values( array_filter( (array) $issues ) );
+		$issues    = array_values( array_filter( (array) $issues, static function( $issue ) {
+			return ! empty( $issue ) && self::allows_fatal_notice( $issue );
+		} ) );
 
 		if ( empty( $settings['email_alerts'] ) || ! $recipient || ! $issues ) {
 			return false;
@@ -301,6 +326,7 @@ class SiteAssure_Notifier {
 
 		$sent = SiteAssure_Utils::send_internal_mail( $recipient, $subject, implode( "\n", $lines ), '', array(), 'immediate_alert' );
 		if ( $sent ) {
+			self::remember_fatal_recipient( $issues, $recipient );
 			$history[ $fingerprint ] = time();
 			update_option( 'siteassure_immediate_alert_history', $history, false );
 		}
@@ -351,7 +377,7 @@ class SiteAssure_Notifier {
 				(array) $resolved,
 				static function( $check ) {
 					$details = isset( $check['details'] ) && is_array( $check['details'] ) ? $check['details'] : array();
-					return empty( $details['notification_suppressed'] );
+					return empty( $details['notification_suppressed'] ) && self::allows_fatal_notice( $check );
 				}
 			)
 		);

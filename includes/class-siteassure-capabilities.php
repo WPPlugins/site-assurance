@@ -1019,6 +1019,11 @@ class SiteAssure_Capabilities {
 					if ( isset( $before_scan[ $check['id'] ] ) && hash_equals( (string) $before_scan[ $check['id'] ], (string) $signature ) ) {
 						continue;
 					}
+					// Keep the verification evidence until the local notifier filters PHP alerts.
+					if ( 'recent_fatal_errors' === ( $check['id'] ?? '' ) ) {
+						$issues[] = $check;
+						continue;
+					}
 					$issues[] = array(
 						'status'  => $check['status'],
 						'title'   => isset( $check['title'] ) ? $check['title'] : __( 'Post-update issue', 'site-assurance' ),
