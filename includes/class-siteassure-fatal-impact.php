@@ -25,8 +25,12 @@ class SiteAssure_Fatal_Impact {
 		$home = wp_parse_url( home_url( '/' ) );
 		$origin = $home['scheme'] . '://' . $home['host'] . ( isset( $home['port'] ) ? ':' . $home['port'] : '' );
 		$url = 'public' === $kind && 'GET' === $method && is_string( $path ) ? SiteAssure_Utils::sanitize_form_monitor_url( $origin . $path ) : '';
+		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '' );
+		$logged_in = function_exists( 'is_user_logged_in' ) && is_user_logged_in();
+		$discovery = $url && ! $logged_in && SiteAssure_Utils::is_signed_form_discovery( $uri );
+		$limited = $url && ( $logged_in || ! SiteAssure_Fatal_Assurance::public_url( $discovery ? $url : $origin . $uri ) );
 		return array( 'request_kind' => $kind, 'request_method' => in_array( $method, array( 'GET', 'POST', 'HEAD' ), true ) ? $method : 'unknown',
-			'affected_url' => $url, 'requires_request_context' => $url && ! SiteAssure_Fatal_Assurance::public_url( $origin . (string) ( $_SERVER['REQUEST_URI'] ?? '' ) ),
+			'affected_url' => $url, 'requires_request_context' => $limited,
 			'request_path' => is_string( $path ) ? substr( sanitize_text_field( $path ), 0, 200 ) : '' );
 	}
 	private static function targets( $affected ) {
@@ -64,8 +68,9 @@ class SiteAssure_Fatal_Impact {
 			}
 			if ( $at >= $group['last_at'] || empty( $group['request_context'] ) ) { $group['request_context'] = $context; }
 			$targets = self::targets( empty( $group['request_context']['requires_request_context'] ) ? ( $group['request_context']['affected_url'] ?? '' ) : '' );
+			if ( self::only_missing_failures( $group ) ) { $group['state'] = 'pending'; }
 			if ( 'confirmed' === $group['state'] ) {
-				$failed_urls = array_column( array_filter( $group['verification'], static function( $v ) { return in_array( $v['outcome'], array( 'failed', 'fatal' ), true ); } ), 'url' );
+				$failed_urls = array_column( array_filter( $group['verification'], array( 'SiteAssure_Fatal_Assurance', 'failure' ) ), 'url' );
 				$targets = array_slice( array_values( array_unique( array_merge( array_filter( array_map( array( 'SiteAssure_Fatal_Assurance', 'public_url' ), $failed_urls ) ), $targets ) ) ), 0, 4 );
 			}
 			$group['public_urls'] = $targets;
@@ -73,11 +78,17 @@ class SiteAssure_Fatal_Impact {
 			$affected = $context['affected_url'] ?? '';
 			$group['public_scope_limited'] = ! empty( $context['requires_request_context'] ) || ( $affected && ! SiteAssure_Fatal_Assurance::public_url( $affected ) );
 			$group['state'] = 'confirmed' === $group['state'] ? 'confirmed' : 'pending';
+			// A real occurrence restarts the cadence. Never reuse a pass or missing-page streak.
+			$group['verification'] = array_values( array_filter( $group['verification'], static function( $v ) {
+				return 'failed' === $v['outcome'] && SiteAssure_Fatal_Assurance::failure( $v ) && $v['checked_at'] > time() - HOUR_IN_SECONDS;
+			} ) );
+			$group['confirmed_at'] = 'confirmed' === $group['state'] ? time() : 0;
 			$group['attempts'] = 0; $group['reason'] = 'new_fatal_occurrence';
 			$group['retry_at'] = time() + ( 'confirmed' === $group['state'] ? 600 : ( $group['recurring'] ? 45 : self::DELAY ) );
 			if ( is_array( $old ) && ! empty( $old['retry_at'] ) ) {
+				if ( 'confirmed' === $old['state'] && 'confirmed' === $group['state'] ) { $group['retry_at'] = min( $old['retry_at'], $group['retry_at'] ); }
 				if ( 'pending' === $old['state'] && $old['attempts'] < 3 ) { $group['retry_at'] = min( $old['retry_at'], $group['retry_at'] ); }
-				if ( 'inconclusive' === $old['state'] && $old['retry_at'] > time() && $old['attempts'] < 3 ) { $group['retry_at'] = $old['retry_at']; }
+				if ( 'inconclusive' === $old['state'] && $old['retry_at'] > time() && $old['retry_at'] < $old['last_at'] + DAY_IN_SECONDS && $old['attempts'] < 3 ) { $group['retry_at'] = $old['retry_at']; }
 			}
 			unset( $group['decision_revision'] );
 			if ( 'confirmed' !== $group['state'] ) { unset( $group['impact_revision'] ); }
@@ -170,6 +181,7 @@ class SiteAssure_Fatal_Impact {
 		foreach ( self::groups() as $group ) { self::schedule( $group ); }
 	}
 	private static function with_update_context( $group ) {
+		if ( self::removed( $group ) ) { return $group; }
 		$existing = (array) ( $group['update_context'] ?? array() );
 		$context = SiteAssure_Fatal_Assurance::update_context( $existing['first_at'] ?? $group['first_at'], $existing['id'] ?? '' );
 		if ( $context ) { $group['update_context'] = $context; }
@@ -202,9 +214,18 @@ class SiteAssure_Fatal_Impact {
 	public static function assessment( $events ) {
 		$events = array_values( array_filter( $events, static function( $event ) { return empty( $event['context']['verification_request'] ); } ) );
 		$events = self::reconcile_events( $events ); $groups = array_values( self::groups() );
+		$removed = array();
+		foreach ( $groups as $group ) {
+			if ( self::removed( $group ) ) { $removed[ $group['id'] ] = true; }
+		}
+		$events = array_values( array_filter( $events, static function( $e ) use ( $removed ) {
+			$when = SiteAssure_Fatal_Assurance::event_timestamp( $e );
+			return ! isset( $removed[ $e['context']['fatal_group_id'] ?? '' ] ) && ( ! $when || $when > time() - DAY_IN_SECONDS );
+		} ) );
 		$critical = false; $actionable = false; $pending = false; $quiet_ids = array(); $recurring = false;
 		foreach ( $groups as $group ) {
-			$critical = $critical || 'confirmed' === $group['state']; $d = self::update_disposition( $group );
+			if ( self::removed( $group ) ) { continue; }
+			$critical = $critical || ( 'confirmed' === $group['state'] && ! self::only_missing_failures( $group ) ); $d = self::update_disposition( $group );
 			if ( in_array( $d, array( 'pending', 'resolved' ), true ) ) { $quiet_ids[ $group['id'] ] = true; $pending = $pending || 'pending' === $d; }
 			else { $actionable = true; $recurring = $recurring || $group['recurring'] || 'recurring' === $d; }
 		}
@@ -215,9 +236,10 @@ class SiteAssure_Fatal_Impact {
 			: ( $actionable ? ( $recurring ? __( 'Matching PHP errors continue after settling or occurred repeatedly. Public impact is checked independently.', 'site-assurance' ) : __( 'A PHP fatal error was recorded. Its public impact is checked independently.', 'site-assurance' ) )
 				: ( $pending ? __( 'An update-related PHP error is awaiting fresh post-update checks. Notifications are held during confirmation.', 'site-assurance' )
 					: ( $groups ? __( 'The update-related PHP error did not recur after settling, and fresh public checks passed. The event remains in history.', 'site-assurance' ) : __( 'No recent PHP fatal error or unresolved public impact remains.', 'site-assurance' ) ) ) );
+		if ( $removed && 'pass' === $status ) { $message = __( 'The affected page is no longer available. The PHP error remains in history.', 'site-assurance' ); }
 		return array( 'status' => $status, 'title' => $title, 'message' => $message, 'details' => array( 'fatal_policy' => 'impact-v2', 'fatal_groups' => $groups, 'events' => $events,
 			'notification_suppressed' => ! $critical && ( $actionable || (bool) $groups ),
-			'update_fatal_deferred' => ! $critical && ! $actionable && (bool) $groups,
+			'update_fatal_deferred' => ! $critical && ! $actionable && (bool) $quiet_ids,
 			'recurrence_threshold' => 3, 'recurrence_window_seconds' => HOUR_IN_SECONDS ) );
 	}
 
@@ -231,6 +253,7 @@ class SiteAssure_Fatal_Impact {
 				continue;
 			}
 			foreach ( (array) ( $group['verification'] ?? array() ) as $probe ) {
+				if ( SiteAssure_Fatal_Assurance::missing_page( $probe ) ) { continue; }
 				$outcome = $probe['outcome'] ?? '';
 				$checked = $probe['checked_at'] ?? 0;
 				if ( 'fatal' !== $outcome && ! ( 'failed' === $outcome && 'public_failure_confirmed' === ( $group['reason'] ?? '' ) ) ) {
@@ -249,6 +272,33 @@ class SiteAssure_Fatal_Impact {
 		return false;
 	}
 
+	private static function removed( $group ) {
+		return 'resolved' === $group['state'] && 'public_page_removed' === ( $group['reason'] ?? '' );
+	}
+
+	private static function only_missing_failures( $group ) {
+		$probes = (array) ( $group['verification'] ?? array() );
+		return array_filter( $probes, array( 'SiteAssure_Fatal_Assurance', 'missing_page' ) )
+			&& ! array_filter( $probes, array( 'SiteAssure_Fatal_Assurance', 'failure' ) );
+	}
+
+	public static function recovery_delay( $age, $blocked ) {
+		$seconds = $age < 1800 ? 600 : ( $age < 7200 ? 1800 : ( $age < DAY_IN_SECONDS ? 7200 : 21600 ) );
+		return max( $seconds, $blocked ? HOUR_IN_SECONDS : 0 );
+	}
+
+	/** Narrow the next round only after the original request's full target set was selected. */
+	private static function recovery_targets( $group ) {
+		$urls = $group['public_urls'];
+		if ( 'confirmed' !== $group['state'] && ( 'pending' !== $group['state'] || ! empty( $group['update_context'] ) ) ) { return $urls; }
+		foreach ( $group['verification'] as $probe ) {
+			if ( $probe['checked_at'] >= $group['last_at'] && ( 'passed' === $probe['outcome'] || SiteAssure_Fatal_Assurance::retired_page( $probe, $group['last_at'] ) ) ) {
+				$urls = array_diff( $urls, array( $probe['url'] ) );
+			}
+		}
+		return $urls ? array_values( $urls ) : $group['public_urls'];
+	}
+
 	public function confirm( $id ) {
 		$old = get_option( self::name( $id ), null );
 		if ( ! is_array( $old ) ) { return; }
@@ -257,22 +307,53 @@ class SiteAssure_Fatal_Impact {
 		if ( $this->cloud->is_reporting_active() ) { $this->publish(); return; }
 		if ( 'confirmed' !== $old['state'] && $old['last_at'] <= time() - DAY_IN_SECONDS ) { $next = $old; $next['state'] = 'expired'; $next['retry_at'] = 0; if ( self::save( $id, $old, $next ) ) { $this->publish(); } return; }
 		$group = $effective; $observations = array(); $started = microtime( true ); $complete = true;
+		$group['public_urls'] = self::recovery_targets( $group );
+		$removed = false; $blocked = false;
 		foreach ( $group['public_urls'] as $url ) {
 			if ( microtime( true ) - $started >= 20 ) { $complete = false; break; }
 			$response = SiteAssure_Fatal_Assurance::public_response( $url, $started + 20 );
 			$code = is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response );
 			$body = is_wp_error( $response ) ? '' : (string) wp_remote_retrieve_body( $response );
 			$headers = is_wp_error( $response ) ? array() : wp_remote_retrieve_headers( $response );
-			$observations[] = array( 'url' => $url, 'http_status' => $code, 'checked_at' => time(), 'outcome' => SiteAssure_Fatal_Assurance::response_outcome( $code, $body, $this->scanner->fatal_verification_access_blocked( $code, $headers, $body ) ) );
+			$item = array( 'url' => $url, 'http_status' => $code, 'checked_at' => time(), 'outcome' => SiteAssure_Fatal_Assurance::response_outcome( $code, $body, $this->scanner->fatal_verification_access_blocked( $code, $headers, $body ) ) );
+			$item = SiteAssure_Fatal_Assurance::with_missing_evidence( $item, $group['verification'], $group['last_at'] );
+			$removed = $removed || SiteAssure_Fatal_Assurance::retired_page( $item, $group['last_at'] );
+			$blocked = $blocked || 'inconclusive' === $item['outcome'];
+			$observations[] = $item;
 		}
-		$state = self::decision( $observations, $group['verification'], $complete );
-		if ( 'confirmed' === $effective['state'] && 'resolved' !== $state ) { $state = 'confirmed'; }
-		if ( ! empty( $group['public_scope_limited'] ) && 'resolved' === $state ) { $state = 'inconclusive'; $group['public_availability'] = 'passed'; }
-		$group['state'] = $state; $group['attempts']++;
-		if ( 'confirmed' === $state && empty( $group['impact_revision'] ) ) { $group['impact_revision'] = $group['revision']; } $group['verification'] = $observations;
-		$group['reason'] = ! empty( $group['public_scope_limited'] ) && 'inconclusive' === $state ? 'request_context_not_public' : ( 'confirmed' === $state ? 'public_failure_confirmed' : ( 'resolved' === $state ? 'public_pages_passed' : 'public_verification_incomplete' ) );
-		$group['retry_at'] = 'confirmed' === $state ? time() + 600 : ( 'resolved' === $state || $group['attempts'] >= 3 ? $group['last_at'] + DAY_IN_SECONDS : time() + ( 'pending' === $state ? self::DELAY : HOUR_IN_SECONDS ) );
-		if ( self::save( $id, $old, $group ) ) { self::schedule( $group ); $this->publish(); }
+		$proof = self::decision( $observations, $group['verification'], $complete, $group['last_at'] );
+		$recovering = 'confirmed' === $effective['state'];
+		$state = $recovering && 'resolved' !== $proof ? 'confirmed' : $proof;
+		if ( ! empty( $group['public_scope_limited'] ) && 'resolved' === $state ) {
+			$state = 'inconclusive'; $group['public_availability'] = $removed ? 'inconclusive' : 'passed';
+		}
+		$group['state'] = $state; $group['attempts']++; $group['verification'] = $observations;
+		$now = time();
+		if ( 'confirmed' === $state ) {
+			if ( empty( $group['impact_revision'] ) ) { $group['impact_revision'] = $group['revision']; }
+			$anchor = (int) ( $group['confirmed_at'] ?? 0 );
+			$group['confirmed_at'] = ! $recovering ? $now : ( $anchor >= $group['last_at'] && $anchor <= $now ? $anchor : $group['last_at'] );
+			$delay = self::recovery_delay( $now - $group['confirmed_at'], $blocked || ! $complete );
+			if ( ! $blocked && $complete && self::only_missing_failures( $group ) ) { $delay = min( $delay, 600 ); }
+			$group['retry_at'] = $now + $delay;
+			$group['reason'] = 'confirmed' === $proof ? 'public_failure_confirmed' : 'public_recovery_pending';
+		} elseif ( 'resolved' === $state ) {
+			$group['reason'] = $removed ? 'public_page_removed' : 'public_pages_passed';
+			$group['retry_at'] = $removed || $group['last_at'] + DAY_IN_SECONDS <= $now ? 0 : $group['last_at'] + DAY_IN_SECONDS;
+		} else {
+			$group['reason'] = ! empty( $group['public_scope_limited'] ) && 'inconclusive' === $state ? 'request_context_not_public' : 'public_verification_incomplete';
+			$expiry = $group['last_at'] + DAY_IN_SECONDS;
+			$group['retry_at'] = 'resolved' === $proof || $group['attempts'] >= 3 ? $expiry : min( $expiry, $now + ( 'pending' === $state ? self::DELAY : HOUR_IN_SECONDS ) );
+		}
+		if ( self::save( $id, $old, $group ) ) {
+			// A removed URL is not proof of restored service. Do not send the
+			// site-level recovery email later when unrelated warnings age out.
+			if ( self::removed( $group ) && get_option( 'siteassure_local_fatal_recipient', '' ) ) {
+				$remaining = array_filter( self::groups(), static function( $other ) { return 'confirmed' === $other['state']; } );
+				if ( ! $remaining ) { delete_option( 'siteassure_local_fatal_recipient' ); }
+			}
+			self::schedule( $group ); $this->publish();
+		}
 		elseif ( 'confirmed' === $state && $this->confirm_newer_occurrence( $id, $observations, $old['verification'] ) ) { $this->publish(); }
 	}
 
@@ -285,7 +366,7 @@ class SiteAssure_Fatal_Impact {
 		$limited = ! empty( $group['public_scope_limited'] ) || $requires_context || count( $urls ) < count( $before ) || ( $affected && ! SiteAssure_Fatal_Assurance::public_url( $affected ) );
 		if ( ! $urls ) { $urls = self::targets( '' ); }
 		$verification = array_values( array_filter( (array) $group['verification'], static function( $v ) use ( $urls ) { return in_array( $v['url'] ?? '', $urls, true ); } ) );
-		$eligible_failure = array_filter( $verification, static function( $v ) { return in_array( $v['outcome'], array( 'failed', 'fatal' ), true ); } );
+		$eligible_failure = array_filter( $verification, array( 'SiteAssure_Fatal_Assurance', 'failure' ) );
 		if ( $limited && ( 'resolved' === $group['state'] || ( 'confirmed' === $group['state'] && count( $verification ) < count( $group['verification'] ) && ! $eligible_failure ) ) ) {
 			$group['state'] = 'inconclusive'; $group['reason'] = 'request_context_not_public'; $group['retry_at'] = time();
 		}
@@ -302,24 +383,29 @@ class SiteAssure_Fatal_Impact {
 		foreach ( $old['verification'] as $v ) { $latest = max( $latest, (int) ( $v['checked_at'] ?? 0 ) ); }
 		foreach ( array_slice( (array) $observations, 0, 4 ) as $v ) {
 			if ( ! is_array( $v ) || ! in_array( $v['url'] ?? '', $old['public_urls'], true ) || isset( $seen[ $v['url'] ] )
-				|| ! in_array( $v['outcome'] ?? '', array( 'passed', 'failed', 'fatal', 'inconclusive' ), true )
+				|| ! in_array( $v['outcome'] ?? '', array( 'passed', 'failed', 'fatal', 'missing', 'inconclusive' ), true )
 				|| ! is_int( $v['checked_at'] ?? null ) || $v['checked_at'] < max( $old['last_at'], $latest ) || $v['checked_at'] > time() + 300 ) { continue; }
 			$seen[ $v['url'] ] = true; $fresh[] = $v;
 		}
 		if ( 'confirmed' !== self::decision( $fresh, $prior ) ) { return false; }
 		$next = $old; $next['state'] = 'confirmed'; $next['verification'] = $fresh;
-		$next['reason'] = 'public_failure_confirmed'; $next['impact_revision'] = $old['revision']; $next['retry_at'] = time() + 600;
+		$next['confirmed_at'] = time(); $next['reason'] = 'public_failure_confirmed'; $next['impact_revision'] = $old['revision']; $next['retry_at'] = time() + 600;
 		if ( ! self::save( $id, $old, $next ) ) { return false; }
 		self::schedule( $next ); self::queue_report(); return true;
 	}
-	public static function decision( $current, $prior, $complete = true ) {
+	public static function decision( $current, $prior, $complete = true, $last_at = 1 ) {
 		$failed = false; $passed = $complete && count( $current ) > 0;
 		foreach ( $current as $item ) {
 			if ( 'fatal' === $item['outcome'] ) { return 'confirmed'; }
-			if ( 'passed' !== $item['outcome'] ) { $passed = false; }
-			if ( 'failed' === $item['outcome'] ) {
+			if ( SiteAssure_Fatal_Assurance::missing_page( $item ) ) {
+				$item = SiteAssure_Fatal_Assurance::with_missing_evidence( $item, $prior, $last_at );
+				if ( SiteAssure_Fatal_Assurance::retired_page( $item, $last_at ) ) { continue; }
 				$failed = true;
-				foreach ( $prior as $previous ) { if ( $previous['url'] === $item['url'] && 'failed' === $previous['outcome'] && $item['checked_at'] - $previous['checked_at'] >= self::DELAY ) { return 'confirmed'; } }
+			}
+			if ( 'passed' !== $item['outcome'] ) { $passed = false; }
+			if ( SiteAssure_Fatal_Assurance::failure( $item ) ) {
+				$failed = true;
+				foreach ( $prior as $previous ) { if ( $previous['url'] === $item['url'] && SiteAssure_Fatal_Assurance::failure( $previous ) && $item['checked_at'] - $previous['checked_at'] >= self::DELAY ) { return 'confirmed'; } }
 			}
 		}
 		return $failed ? 'pending' : ( $passed ? 'resolved' : 'inconclusive' );
@@ -345,21 +431,30 @@ class SiteAssure_Fatal_Impact {
 		$verification = array(); $seen = array(); $latest = 0;
 		foreach ( (array) $old['verification'] as $prior ) { $latest = max( $latest, (int) ( $prior['checked_at'] ?? 0 ) ); }
 		foreach ( array_slice( (array) ( $payload['verification'] ?? array() ), 0, 4 ) as $item ) {
-			if ( ! is_array( $item ) || ! in_array( $item['url'] ?? '', $targets, true ) || ! in_array( $item['outcome'] ?? '', array( 'passed', 'failed', 'fatal', 'inconclusive' ), true )
+			if ( ! is_array( $item ) || ! in_array( $item['url'] ?? '', $targets, true ) || ! in_array( $item['outcome'] ?? '', array( 'passed', 'failed', 'fatal', 'missing', 'inconclusive' ), true )
 				|| (int) ( $item['checked_at'] ?? 0 ) < $old['last_at'] || (int) $item['checked_at'] > time() + 300 ) { return new WP_Error( 'fatal_impact_evidence_invalid', 'The fatal verification evidence is stale or invalid.' ); }
 			if ( isset( $seen[ $item['url'] ] ) ) { return new WP_Error( 'fatal_impact_duplicate_evidence', 'Duplicate public verification target.' ); }
 			if ( (int) $item['checked_at'] < $latest ) { return $ack + array( 'outcome' => 'superseded' ); }
 			$seen[ $item['url'] ] = true;
-			$verification[] = array( 'url' => $item['url'], 'outcome' => $item['outcome'], 'checked_at' => (int) $item['checked_at'], 'http_status' => absint( $item['http_status'] ?? 0 ) );
+			$probe = array( 'url' => $item['url'], 'outcome' => $item['outcome'], 'checked_at' => (int) $item['checked_at'], 'http_status' => absint( $item['http_status'] ?? 0 ) );
+			if ( isset( $item['prior_missing_at'] ) ) {
+				$probe['prior_missing_at'] = $item['prior_missing_at'];
+				if ( ! SiteAssure_Fatal_Assurance::retired_page( $probe, $old['last_at'] ) ) { return new WP_Error( 'fatal_impact_evidence_invalid', 'Invalid missing page evidence.' ); }
+			}
+			$verification[] = $probe;
 		}
 		$state = $payload['state'];
 		if ( 'resolved' === $state && ! empty( $effective['public_scope_limited'] ) ) { return new WP_Error( 'fatal_impact_private_context', 'The original request cannot be verified anonymously.' ); }
-		if ( 'resolved' === $state && ( ! $targets || count( $verification ) !== count( $targets ) || 'resolved' !== self::decision( $verification, array() ) ) ) { return new WP_Error( 'fatal_impact_recovery_invalid', 'Public recovery is not verified.' ); }
+		if ( 'resolved' === $state && ( ! $targets || count( $verification ) !== count( $targets ) || 'resolved' !== self::decision( $verification, array(), true, $old['last_at'] ) ) ) { return new WP_Error( 'fatal_impact_recovery_invalid', 'Public recovery is not verified.' ); }
 		if ( 'expired' === $state && ( 'confirmed' === $old['state'] || $old['last_at'] > time() - DAY_IN_SECONDS ) ) { return new WP_Error( 'fatal_impact_expiry_invalid', 'The PHP error cannot be cleared yet.' ); }
 		if ( 'confirmed' === $effective['state'] && ! in_array( $state, array( 'confirmed', 'resolved' ), true ) ) { return $ack + array( 'outcome' => 'superseded' ); }
 		$next = $effective; $next['state'] = $state; $next['verification'] = $verification; $next['public_urls'] = $targets;
 		$next['attempts'] = absint( $payload['attempts'] ?? 0 ); $next['retry_at'] = absint( $payload['retry_at'] ?? 0 );
 		$next['reason'] = sanitize_key( $payload['reason'] ?? '' );
+		if ( 'resolved' === $state && array_filter( $verification, array( 'SiteAssure_Fatal_Assurance', 'missing_page' ) ) ) {
+			$next['reason'] = 'public_page_removed'; $next['retry_at'] = 0;
+		}
+		if ( 'confirmed' === $state ) { $next['confirmed_at'] = absint( $payload['confirmed_at'] ?? $old['confirmed_at'] ?? $old['last_at'] ); }
 		if ( preg_match( '/^[a-f0-9]{40}$/D', $payload['impact_revision'] ?? '' ) ) { $next['impact_revision'] = $payload['impact_revision']; } $next['decision_revision'] = $payload['decision_revision'];
 		if ( ! self::save( $id, $old, $next ) ) { return new WP_Error( 'fatal_impact_changed', 'A newer PHP error was recorded while verification was applied.' ); }
 		self::queue_report(); return $ack + array( 'outcome' => 'applied' );

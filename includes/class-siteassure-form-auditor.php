@@ -7850,7 +7850,7 @@ class SiteAssure_Form_Auditor {
 			}
 
 			$response = wp_safe_remote_get(
-				add_query_arg( '_siteassure_form_discovery', wp_generate_password( 8, false, false ), $url ),
+				SiteAssure_Utils::form_discovery_url( $url ),
 				array(
 					'timeout'     => 4,
 					'redirection' => 3,

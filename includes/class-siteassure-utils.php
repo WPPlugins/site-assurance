@@ -1192,6 +1192,29 @@ class SiteAssure_Utils {
 		return $port === $home_port ? $url : '';
 	}
 
+	/** Bind the discovery cache buster to this public path. Never sign a visitor query. */
+	public static function form_discovery_url( $url ) {
+		$marker = wp_generate_password( 8, false, false );
+		$parts = wp_parse_url( $url );
+		if ( function_exists( 'wp_salt' ) && self::sanitize_form_monitor_url( $url ) && ! isset( $parts['query'] ) && ! isset( $parts['fragment'] ) ) {
+			$marker .= '.' . time();
+			$marker .= '.' . self::discovery_signature( $parts['path'] ?? '/', $marker );
+		}
+		return add_query_arg( '_siteassure_form_discovery', $marker, $url );
+	}
+
+	private static function discovery_signature( $path, $marker ) {
+		return hash_hmac( 'sha256', implode( "\n", array( 'siteassure-discovery-v1', $path, $marker ) ), wp_salt( 'auth' ) );
+	}
+
+	/** A discovery request still records the fatal. Only its signed query can be discarded. */
+	public static function is_signed_form_discovery( $uri ) {
+		if ( ! function_exists( 'wp_salt' ) || ! is_string( $uri )
+			|| ! preg_match( '~^(/[^?#]*)\?_siteassure_form_discovery=([a-zA-Z0-9]{8}\.([0-9]{10}))\.([a-f0-9]{64})$~D', $uri, $parts )
+			|| abs( time() - (int) $parts[3] ) > 300 ) { return false; }
+		return hash_equals( self::discovery_signature( $parts[1], $parts[2] ), $parts[4] );
+	}
+
 	/**
 	 * Return a stable identity for one configured critical page.
 	 *

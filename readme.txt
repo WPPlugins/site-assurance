@@ -4,7 +4,7 @@ Tags: monitoring, woocommerce, forms, diagnostics, uptime
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.22.15
+Stable tag: 0.22.16
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,11 @@ No. Forms may be rendered by unsupported builders, templates, popups or custom c
 8. Cloud monitoring connection, lifecycle, and reliability controls.
 
 == Changelog ==
+
+= 0.22.16 =
+* Stop PHP recovery checks after a page returns an ordinary 404 or 410 twice. Tracked critical pages retain their own alerts.
+* Check persistent failures less often and skip pages that have already passed.
+* Verify the original public page when a PHP error occurs during SiteAssure form discovery. Keep private requests out of anonymous checks.
 
 = 0.22.15 =
 * Send PHP error alerts only when a public page failure is confirmed. Other PHP errors remain available for review.

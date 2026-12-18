@@ -409,6 +409,34 @@ class SiteAssure_Fatal_Assurance {
 		return new WP_Error( 'fatal_redirect_inconclusive', 'The page redirect could not be verified.' );
 	}
 
+	/** Old releases labelled missing pages as failed. Explicit fatal evidence takes precedence. */
+	public static function missing_page( $probe ) {
+		return in_array( $probe['outcome'] ?? '', array( 'missing', 'failed' ), true )
+			&& in_array( (int) ( $probe['http_status'] ?? 0 ), array( 404, 410 ), true );
+	}
+
+	public static function failure( $probe ) {
+		return in_array( $probe['outcome'] ?? '', array( 'fatal', 'failed' ), true ) && ! self::missing_page( $probe );
+	}
+
+	public static function with_missing_evidence( $item, $prior, $last_at ) {
+		if ( self::missing_page( $item ) ) {
+			$item['outcome'] = 'missing';
+			foreach ( $prior as $old ) {
+				if ( $old['url'] === $item['url'] && self::missing_page( $old ) && $old['checked_at'] >= $last_at && $item['checked_at'] - $old['checked_at'] >= self::DELAY ) {
+					$item['prior_missing_at'] = $old['checked_at'];
+					break;
+				}
+			}
+		}
+		return $item;
+	}
+
+	public static function retired_page( $item, $last_at ) {
+		return self::missing_page( $item ) && is_int( $item['prior_missing_at'] ?? null )
+			&& $item['prior_missing_at'] >= $last_at && $item['checked_at'] - $item['prior_missing_at'] >= self::DELAY;
+	}
+
 	/** Shared response policy: challenges are inconclusive, explicit fatal pages fail. */
 	public static function response_outcome( $code, $body, $blocked = false ) {
 		if ( $blocked || in_array( $code, array( 0, 401, 403, 429, 503 ), true ) && ( 503 !== $code || preg_match( '/maintenance|briefly unavailable for scheduled maintenance/i', $body ) ) ) { return 'inconclusive'; }
@@ -416,9 +444,9 @@ class SiteAssure_Fatal_Assurance {
 		$error_page = preg_match( '/\bid=["\']error-page["\']|\bclass=["\'][^"\']*\bwp-die-message\b/i', $body );
 		$fatal_text = preg_match( '/(?:Fatal error\s*:|Uncaught (?:Error|TypeError|Exception)\s*:|There has been a critical error on this website)/i', $visible );
 		$raw_fatal = preg_match( '/^\s*(?:PHP\s+)?(?:Fatal error\s*:\s*Uncaught|Uncaught (?:Error|TypeError|Exception)\s*:)/i', substr( $visible, 0, 1000 ) );
-		if ( $fatal_text && ( $code >= 500 || $error_page || $raw_fatal ) ) { return 'fatal'; }
-		if ( $error_page ) { return 'failed'; }
-		if ( $code >= 500 || 404 === $code || 410 === $code ) { return 'failed'; }
+		if ( $fatal_text && ( $code >= 500 || $error_page || $raw_fatal || preg_match( '/^\s*There has been a critical error on this website\b/i', $visible ) ) ) { return 'fatal'; }
+		if ( 404 === $code || 410 === $code ) { return 'missing'; }
+		if ( $error_page || $code >= 500 ) { return 'failed'; }
 		return $code >= 200 && $code < 300 && trim( $body ) ? 'passed' : 'inconclusive';
 	}
 
@@ -435,7 +463,7 @@ class SiteAssure_Fatal_Assurance {
 			$this->publish(); return;
 		}
 		if ( $this->cloud->is_reporting_active() ) { $this->publish(); return; }
-		$verification = array(); $failed = false; $blocked = false; $confirmed = false; $started = microtime( true );
+		$verification = array(); $failed = false; $removed = false; $blocked = false; $confirmed = false; $started = microtime( true );
 		foreach ( $group['public_urls'] as $url ) {
 			if ( microtime( true ) - $started > 20 ) { $blocked = true; break; }
 			$url = self::public_url( $url );
@@ -447,19 +475,24 @@ class SiteAssure_Fatal_Assurance {
 			$challenge = $this->scanner->fatal_verification_access_blocked( $code, $headers, $body );
 			$outcome = self::response_outcome( $code, $body, $challenge );
 			$item = array( 'url' => $url, 'http_status' => $code, 'outcome' => $outcome, 'checked_at' => time() );
+			$item = self::with_missing_evidence( $item, $group['verification'], $group['last_at'] );
 			$verification[] = $item;
+			if ( self::missing_page( $item ) ) {
+				if ( self::retired_page( $item, $group['last_at'] ) ) { $removed = true; }
+				else { $failed = true; }
+			}
 			if ( 'fatal' === $outcome ) { $confirmed = true; }
 			if ( 'failed' === $outcome ) {
 				$failed = true;
 				foreach ( $group['verification'] as $prior ) {
-					if ( $prior['url'] === $url && 'failed' === $prior['outcome'] && time() - $prior['checked_at'] >= self::DELAY ) { $confirmed = true; }
+					if ( $prior['url'] === $url && self::failure( $prior ) && time() - $prior['checked_at'] >= self::DELAY ) { $confirmed = true; }
 				}
 			}
 			if ( 'inconclusive' === $outcome ) { $blocked = true; }
 		}
 		++$group['attempts']; $group['verification'] = $verification;
 		$group['state'] = $confirmed ? 'confirmed' : ( $failed ? 'pending' : ( $blocked || ! $verification ? 'inconclusive' : 'resolved' ) );
-		$group['reason'] = $confirmed ? 'public_failure_confirmed' : ( 'resolved' === $group['state'] ? 'public_pages_passed' : 'public_verification_incomplete' );
+		$group['reason'] = $confirmed ? 'public_failure_confirmed' : ( 'resolved' === $group['state'] ? ( $removed ? 'public_page_removed' : 'public_pages_passed' ) : 'public_verification_incomplete' );
 		$group['retry_at'] = time() + ( $failed ? self::DELAY : HOUR_IN_SECONDS );
 		$windows = (array) get_option( 'siteassure_fatal_update_windows', array() );
 		$current_end = absint( $windows[ $group['update_id'] ]['completed_at'] ?? 0 );
